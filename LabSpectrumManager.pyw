@@ -514,6 +514,22 @@ def lipid_mixture(chol_pct=0.0, peg_pct=0.0, mw_popc=760.08, area_popc=0.65, t_p
     return {'mw': mw, 'area': area, 't': t, 'dn': dn, 'peg_film': film}
 
 
+def linear_baseline(x, p1, p2):
+    """Straight line through p1 = (x1, y1) and p2 = (x2, y2), evaluated on the whole of x
+    (extrapolated beyond the two points). Returns (line, slope, intercept at x = 0)."""
+    (x1, y1), (x2, y2) = p1, p2
+    if x1 == x2:
+        raise ValueError("The two points need different X values.")
+    slope = (y2 - y1) / (x2 - x1)
+    x = np.asarray(x, dtype=float)
+    return y1 + slope * (x - x1), float(slope), float(y1 - slope * x1)
+
+
+def linear_equation(slope, intercept):
+    sign = '-' if intercept < 0 else '+'
+    return f"baseline = {slope:.6g}·X {sign} {abs(intercept):.6g}"
+
+
 class LabSpectrumManager:
     def __init__(self, root):
         self.root = root
@@ -631,6 +647,17 @@ class LabSpectrumManager:
         self._tr_vline_hi = None
         self._tr_drag     = None   # 'lo' | 'hi' | None
         self._tr_cids     = []     # canvas connection IDs
+
+        # Linear baseline panel (a straight line drawn on the graph)
+        self._lb_name  = None
+        self._lb_x     = None
+        self._lb_y     = None
+        self._lb_lines = {}
+        self._lb_pts   = None   # [[x1, y1], [x2, y2]]
+        self._lb_shown = []     # texts last written in the four entries
+        self._lb_drag  = None   # 0 | 1 (end being dragged) | None
+        self._lb_press = None   # (pixel x, pixel y, data x, data y) of a press that may start a new line
+        self._lb_cids  = []
 
         if HAS_DND:
             self.root.drop_target_register(DND_FILES)
@@ -772,6 +799,7 @@ class LabSpectrumManager:
             ("Trim",                  self.apri_trim,                  '#cfd8dc'),
             ("Derivative",            self.apri_derivata,              '#d1c4e9'),
             ("Shift / Scale",         self.apri_shift_scale,           '#f8bbd0'),
+            ("Linear Baseline",       self.open_linear_baseline,       '#ffecb3'),
             ("Spectrum Simulator",    self.open_simulator,             '#e1f5fe'),
         ]
         for i, (testo, comando, colore) in enumerate(operazioni):
@@ -835,6 +863,10 @@ class LabSpectrumManager:
         self.f_shiftscale = tk.Frame(self.f_right_inner, bg='#f0f4f7')
         # non packed — appare solo quando attivato
         self._costruisci_pannello_shift_scale()
+
+        # --- linear baseline panel (hidden by default) ---
+        self.f_linbase = tk.Frame(self.f_right_inner, bg='#f0f4f7')
+        self._build_linear_baseline_panel()
 
         self.paned.add(self.f_right, width=400)
 
@@ -3664,13 +3696,248 @@ class LabSpectrumManager:
         self.f_trim.pack_forget()
         self.f_metadata.pack(fill=tk.BOTH, expand=True)
 
+    # --- LINEAR BASELINE PANEL: a straight line drawn on the graph, subtracted over the whole spectrum ---
+    # Unlike "Baseline (FTIR)", the ends are free points (not tied to the data) and the line is
+    # extrapolated beyond them, which is what a linear drift needs.
+    def _build_linear_baseline_panel(self):
+        bg = '#f0f4f7'
+        tk.Label(self.f_linbase, text="LINEAR BASELINE",
+                 font=('Arial', 10, 'bold'), bg=bg).pack(pady=(15, 2))
+        self._lb_label_name = tk.Label(self.f_linbase, text="", font=('Consolas', 9, 'italic'),
+                                       bg=bg, wraplength=360, justify='left')
+        self._lb_label_name.pack(padx=10)
+        tk.Label(self.f_linbase,
+                 text="Drag across the graph to draw the line, drag its ends\n"
+                      "to adjust it, or type the values (Enter to confirm).\n"
+                      "The line is extended over the whole spectrum.",
+                 font=('Consolas', 8), bg=bg, fg='#555555', justify='left').pack(padx=10, pady=(6, 2))
+
+        grid = tk.Frame(self.f_linbase, bg=bg)
+        grid.pack(padx=10, pady=(4, 0))
+        self._lb_entries = []   # x1, y1, x2, y2
+        for i in range(2):
+            tk.Label(grid, text=f"Point {i + 1}", bg=bg, font=('Consolas', 9)).grid(row=i, column=0, sticky='w')
+            for j, axis in enumerate(('X', 'Y')):
+                tk.Label(grid, text=axis, bg=bg, font=('Consolas', 9)).grid(row=i, column=1 + 2 * j, padx=(8, 2))
+                e = tk.Entry(grid, width=11, font=('Consolas', 9), justify='center')
+                e.grid(row=i, column=2 + 2 * j, pady=2)
+                e.bind('<Return>', self._lb_entry_commit)
+                e.bind('<FocusOut>', self._lb_entry_commit)
+                self._lb_entries.append(e)
+
+        self._lb_equation = tk.Label(self.f_linbase, text="", font=('Consolas', 8), bg=bg,
+                                     fg='#555555', wraplength=360, justify='left')
+        self._lb_equation.pack(padx=10, pady=(4, 0))
+        self._lb_status = tk.Label(self.f_linbase, text="", font=('Consolas', 8), bg=bg,
+                                   fg='#c0392b', wraplength=360, justify='left')
+        self._lb_status.pack(padx=10)
+
+        btn = tk.Frame(self.f_linbase, bg=bg)
+        btn.pack(fill=tk.X, padx=10, pady=10)
+        tk.Button(btn, text="Apply", command=self._lb_apply,
+                  bg='#2ecc71', fg='white', font=('Arial', 9, 'bold')).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+        tk.Button(btn, text="Cancel", command=self._lb_cancel).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+
+    def open_linear_baseline(self):
+        panel = self._pannello_attivo()
+        if panel:
+            messagebox.showwarning("Linear Baseline", f"Close the {panel} panel first (Apply or Cancel).")
+            return
+        sel = self._selezione_effettiva()
+        if len(sel) != 1:
+            messagebox.showwarning("Linear Baseline", "Select exactly one spectrum.")
+            return
+        name = self.file_listbox.get(sel[0])
+        df = self.spectra[name]['df']
+        x = df.index.to_numpy(dtype=float)
+        y = df[name].to_numpy(dtype=float)
+        finite = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
+        if len(finite) < 2 or np.ptp(x[finite]) == 0:
+            messagebox.showwarning("Linear Baseline", "The spectrum has fewer than 2 usable points.")
+            return
+        self._lb_name, self._lb_x, self._lb_y = name, x, y
+        self._lb_label_name.config(text=name)
+
+        self.ax.clear()
+        self.v_line = self.v_text = None
+        kind = self.spectra[name]['info']['Type']
+        if kind == 'FTIR':
+            self.ax.set_xlabel("Wavenumber (cm⁻¹)")
+            self.ax.set_ylabel(self._ftir_ylabel([name]))
+        elif kind == 'Raman':
+            self.ax.set_xlabel("Raman shift (cm⁻¹)")
+            self.ax.set_ylabel("Intensity (A.U.)")
+        elif kind == 'Fluorescence':
+            self.ax.set_xlabel("Wavelength (nm)")
+            self.ax.set_ylabel("Intensity (A.U.)")
+        else:
+            self.ax.set_xlabel("Wavelength (nm)")
+            self.ax.set_ylabel("Absorbance")
+        self.ax.grid(True, linestyle=':', alpha=0.6)
+
+        # Initial line: through the two ends of the spectrum
+        i_lo = finite[np.argmin(x[finite])]
+        i_hi = finite[np.argmax(x[finite])]
+        self._lb_pts = [[float(x[i_lo]), float(y[i_lo])], [float(x[i_hi]), float(y[i_hi])]]
+        self._lb_lines['orig'], = self.ax.plot(x, y, color='steelblue', alpha=0.6, lw=1.5, label=f'{name} (orig)')
+        self._lb_lines['base'], = self.ax.plot(x, np.zeros_like(y), color='orange', lw=1.2, ls='--', label='Baseline')
+        self._lb_lines['res'],  = self.ax.plot(x, y.copy(), color='green', lw=1.8, label=f'{name}_linbl')
+        self._lb_lines['ends'], = self.ax.plot([p[0] for p in self._lb_pts], [p[1] for p in self._lb_pts],
+                                               color='purple', lw=1.5, marker='o', ms=8, label='_ends')
+        self.ax.axhline(0, color='gray', lw=0.8, alpha=0.6)
+        if kind == 'FTIR':
+            self.ax.invert_xaxis()
+
+        # The limits are fixed here once: later edits must not move the view (nor undo a zoom)
+        base = linear_baseline(x, *self._lb_pts)[0]
+        values = np.concatenate([y[finite], (y - base)[finite], base[finite], [0.0]])
+        margin = (values.max() - values.min()) * 0.08 or 0.05
+        self.ax.set_ylim(values.min() - margin, values.max() + margin)
+
+        self._lb_drag = self._lb_press = None
+        self._lb_status.config(text="")
+        self._lb_refresh()
+        self.ax.legend(handles=[self._lb_lines[k] for k in ('orig', 'base', 'res')], fontsize=8)
+        self._dc_disattiva_toolbar_mode()   # an active zoom/pan would take the first drag
+        self.toolbar.update()               # Home goes back to this view, not to an earlier plot
+        self._lb_cids = [
+            self.canvas.mpl_connect('button_press_event',   self._lb_drag_start),
+            self.canvas.mpl_connect('motion_notify_event',  self._lb_drag_move),
+            self.canvas.mpl_connect('button_release_event', self._lb_drag_stop),
+        ]
+        self.canvas.draw()
+
+        self.f_metadata.pack_forget()
+        self.f_linbase.pack(fill=tk.BOTH, expand=True)
+
+    def _lb_refresh(self):
+        """Redraws line, ends and corrected trace and rewrites the entries from self._lb_pts."""
+        base, slope, intercept = linear_baseline(self._lb_x, *self._lb_pts)
+        self._lb_lines['base'].set_ydata(base)
+        self._lb_lines['res'].set_ydata(self._lb_y - base)
+        (x1, y1), (x2, y2) = self._lb_pts
+        self._lb_lines['ends'].set_data([x1, x2], [y1, y2])
+        self._lb_shown = [f"{v:.6g}" for v in (x1, y1, x2, y2)]
+        for entry, text in zip(self._lb_entries, self._lb_shown):
+            entry.delete(0, tk.END)
+            entry.insert(0, text)
+        self._lb_equation.config(text=linear_equation(slope, intercept))
+        self.canvas.draw_idle()
+
+    def _lb_snap(self, xv):
+        """Nearest real data point: the ends never sit on an interpolated x."""
+        return float(self._lb_x[int(np.nanargmin(np.abs(self._lb_x - xv)))])
+
+    def _lb_entry_commit(self, event=None):
+        if self._lb_name is None:
+            return
+        texts = [e.get().strip() for e in self._lb_entries]
+        if texts == self._lb_shown:
+            return   # nothing typed: keep the exact values, not their rounded text
+        new = [list(p) for p in self._lb_pts]
+        try:
+            for k, (text, shown) in enumerate(zip(texts, self._lb_shown)):
+                if text != shown:
+                    value = float(text.replace(',', '.'))
+                    if not np.isfinite(value):
+                        raise ValueError
+                    new[k // 2][k % 2] = self._lb_snap(value) if k % 2 == 0 else value
+        except ValueError:
+            self._lb_status.config(text="Not a number: previous values restored.")
+            self._lb_refresh()
+            return
+        if new[0][0] == new[1][0]:
+            self._lb_status.config(text="The two ends need different X values: previous values restored.")
+        else:
+            self._lb_pts = new
+            self._lb_status.config(text="")
+        self._lb_refresh()
+
+    def _lb_drag_start(self, event):
+        if event.inaxes != self.ax or event.button != 1:
+            return
+        if self.toolbar.mode:
+            self._lb_status.config(text="Zoom/pan is active: switch it off in the toolbar to edit the line.")
+            return
+        self._lb_status.config(text="")
+        dist = [np.hypot(*(self.ax.transData.transform(p) - (event.x, event.y))) for p in self._lb_pts]
+        i = int(np.argmin(dist))
+        if dist[i] <= 10:
+            self._lb_drag = i
+        else:
+            self._lb_press = (event.x, event.y, event.xdata, event.ydata)
+
+    def _lb_drag_move(self, event):
+        if (self._lb_drag is None and self._lb_press is None) or event.inaxes != self.ax or event.xdata is None:
+            return
+        if self._lb_press is not None:
+            # A new line starts only after a real drag, so that a plain click changes nothing
+            px, py, xv, yv = self._lb_press
+            if np.hypot(event.x - px, event.y - py) < 6:
+                return
+            first, second = self._lb_snap(xv), self._lb_snap(event.xdata)
+            if first == second:
+                return
+            self._lb_pts = [[first, float(yv)], [second, float(event.ydata)]]
+            self._lb_press, self._lb_drag = None, 1
+        else:
+            xv = self._lb_snap(event.xdata)
+            if xv == self._lb_pts[1 - self._lb_drag][0]:
+                return   # both ends on the same x do not define a line
+            self._lb_pts[self._lb_drag] = [xv, float(event.ydata)]
+        self._lb_refresh()
+
+    def _lb_drag_stop(self, event):
+        self._lb_drag = self._lb_press = None
+
+    def _lb_apply(self):
+        self._lb_entry_commit()
+        base, slope, intercept = linear_baseline(self._lb_x, *self._lb_pts)
+        corrected = self._round_sig(self._lb_y - base, sig=6)
+        new_name = f"{self._lb_name}_linbl"
+        final_name = new_name
+        counter = 2
+        while final_name in self.spectra:
+            final_name = f"{new_name}_{counter}"
+            counter += 1
+        new_info = dict(self.spectra[self._lb_name]['info'])
+        new_info['Sample']       = final_name
+        new_info['Derived from'] = self._lb_name
+        new_info['Operation']    = 'Linear Baseline (drawn line)'
+        for i, (xv, yv) in enumerate(self._lb_pts):
+            new_info[f'Linear Baseline Point {i + 1}'] = f"X = {xv:.8g}, Y = {yv:.8g}"
+        new_info['Linear Baseline Slope']     = f"{slope:.8g}"
+        new_info['Linear Baseline Intercept'] = f"{intercept:.8g}"
+        self.spectra[final_name] = {
+            'df':   pd.DataFrame({final_name: corrected}, index=self.spectra[self._lb_name]['df'].index),
+            'info': new_info,
+        }
+        self._dirty = True
+        self._lb_close_panel()
+        self.aggiorna_vista()
+
+    def _lb_cancel(self):
+        self._lb_close_panel()
+        self.aggiorna_vista()
+
+    def _lb_close_panel(self):
+        for cid in self._lb_cids:
+            self.canvas.mpl_disconnect(cid)
+        self._lb_cids  = []
+        self._lb_drag  = self._lb_press = None
+        self._lb_name  = self._lb_x = self._lb_y = self._lb_pts = None
+        self._lb_lines = {}
+        self.toolbar.update()
+        self.f_linbase.pack_forget()
+        self.f_metadata.pack(fill=tk.BOTH, expand=True)
+
     # --- CURSORE ---
     def _cursor_panel_attivo(self):
         return (self._sc_name is not None or self._sub_name_a is not None or self._norm_names
                 or self._bl_name is not None or self._ab_name is not None
                 or self._sm_name is not None or self._dc_name is not None
                 or self._tr_name is not None or self._dv_name is not None
-                or self._ss_names)
+                or self._ss_names or self._lb_name is not None)
 
     def _cursor_best_position(self):
         """Sceglie l'angolo del grafico con minor densità di punti tracciati nelle
@@ -5101,6 +5368,8 @@ class LabSpectrumManager:
             return "Derivative"
         if self._ss_names:
             return "Shift / Scale"
+        if self._lb_name is not None:
+            return "Linear Baseline"
         return None
 
     def remove_selected(self):

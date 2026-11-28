@@ -193,7 +193,15 @@ export — see Dependencies.
   per molecule, the bilayer thickness and a film of PEG in the shell (order-of-magnitude assumptions, stated in
   `lipid_mixture()`): for a 85/10/5 POPC/cholesterol/DSPE-PEG2000 mixture k drops from 1.1 to 0.9 on the 200 nm
   sample, the sizes do not change.
-- **Linear baseline** (FTIR) — a two-anchor baseline, draggable on the graph, for FTIR spectra.
+- **Baseline (FTIR)** — a two-anchor baseline for FTIR spectra: the two vertical lines are dragged on the graph, the
+  baseline joins the spectrum points under them and stays constant beyond each anchor.
+- **Linear Baseline** — a straight line drawn on the graph and subtracted over the whole spectrum, typically for a linear
+  drift (any spectrum type). Drag across the graph to draw the line, drag either end to adjust it, or type X and Y of the
+  two ends (Enter, or just press *Apply*). The ends are free in Y (they need not touch the spectrum), X snaps to a data
+  point, and the line is extrapolated beyond them. Line, equation and corrected trace are previewed live. With the
+  toolbar zoom or pan active the graph is zoomed as usual; after switching it off the line is edited in the zoomed view.
+  *Apply* stores a new `<name>_linbl` spectrum with the two points, slope and intercept in its metadata; the source is
+  left untouched.
 - **Adaptive baseline** — a lower envelope via iterated moving averages with a minimum
   constraint, adjustable window via a slider (from "flat" to "hugging the signal").
 - **Scaled subtraction** — subtracts a reference spectrum B from a spectrum A with an adjustable
@@ -225,6 +233,7 @@ export — see Dependencies.
 - `report/size_from_turbidity_report.md` — report on size from UV-Vis turbidity checked against DLS and a latex standard
   (liposomes and latex, tables, figures in `report/figures/`); `report/make_figures.py` rebuilds the figures and prints the
   numbers from the example data (not in the repository)
+- `tests/test_linear_baseline.py` — the drawn linear baseline: the line, and the panel driven with mouse events
 - `tests/test_bmg_reader.py` — unit tests for the BMG plate-reader CSV reader (synthetic files;
   run with `python -m unittest discover -s tests -v`)
 

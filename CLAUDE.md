@@ -143,6 +143,18 @@ Loaded spectra are stored in `self.spectra` (dict):
   typed values in the entry boxes, both snapped to the nearest real data point — never an
   interpolated x) and store the selection as a new, independent spectrum; the source trace is
   left untouched
+- `open_linear_baseline()` / `_lb_apply()` — "Linear Baseline": a straight line drawn on the graph (any spectrum type)
+  and subtracted everywhere; separate from `apri_baseline()` ("Baseline (FTIR)", anchors tied to the data, constant
+  beyond them). Module-level `linear_baseline(x, p1, p2)` / `linear_equation()` are the pure part. The state is
+  `_lb_pts` (two `[x, y]`): x snaps to a data point, y is free. A press within 10 px of an end drags it; elsewhere a new
+  line starts only after a 6 px movement, so a plain click changes nothing. Events are ignored while the toolbar zoom/pan
+  is active (a message says so). The axis limits are set once on opening, so editing never moves a zoomed view;
+  `toolbar.update()` makes Home return to that view. `_lb_entry_commit()` reads only the boxes whose text differs from
+  what was written, so exact values are not replaced by their 6-digit display. Opening is refused while another panel is
+  open (the other `apri_*` methods do not check this). Result `<name>_linbl`, metadata `Linear Baseline Point 1/2`,
+  `Slope`, `Intercept`. Identifiers, comments and messages of this tool are English. Tests:
+  `tests/test_linear_baseline.py` (synthetic matplotlib mouse events). Also tried in the real window with Tk events on
+  the canvas and the toolbar zoom button, on synthetic UV-Vis data only (not on FTIR, not with a physical mouse)
 - `hide_selected()` / `show_selected()` (and the listbox's right-click Hide/Show) — exclude a
   spectrum from the graph and cursor readout without removing it; still listed (greyed out) and
   still present in the data table and metadata panel
@@ -171,7 +183,7 @@ Loaded spectra are stored in `self.spectra` (dict):
 - `on_exit()` — wired to both `File → Exit` and the window close button; asks for confirmation
   when `self._dirty` is set. `self._dirty` is set by every operation that creates a derived or
   clipboard-pasted spectrum (average, scattering correction, subtraction, normalize, baseline,
-  smoothing, deconvolution, trim, paste), and cleared by `esporta_csv()` and `clear_all()`
+  smoothing, deconvolution, trim, linear baseline, paste), and cleared by `esporta_csv()` and `clear_all()`
 
 Method names follow Italian conventions (`leggi` = read, `aggiorna` = update, `carica` = load).
 
