@@ -1732,6 +1732,7 @@ class LabSpectrumManager:
         self.ax.legend(fontsize=8)
         if tipo == 'FTIR':
             self.ax.invert_xaxis()
+        self._sub_aggiorna_preview()   # formula text and y limits for k = 1
         self.canvas.draw()
 
         self.f_metadata.pack_forget()
@@ -1741,7 +1742,8 @@ class LabSpectrumManager:
 
     # --- SCALED SUBTRACTION: preview live ---
     def _sub_aggiorna_preview(self, *_):
-        if self._sub_x is None:
+        # The trace on k also fires while the panel is being opened, before the curves exist ('res' is the last one)
+        if self._sub_x is None or 'res' not in self._sub_lines:
             return
         k = self._var_k.get()
         kb = k * self._sub_y_b
