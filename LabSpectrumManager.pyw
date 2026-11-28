@@ -1028,6 +1028,8 @@ class LabSpectrumManager:
 
     # --- SCATTERING: apertura pannello ---
     def apri_correzione_scattering(self):
+        if self._refuse_if_panel_open("Scattering Correction"):
+            return
         sel = self._selezione_effettiva()
         if len(sel) != 1:
             messagebox.showwarning("Scattering Correction", "Seleziona esattamente uno spettro dalla lista.")
@@ -1663,6 +1665,8 @@ class LabSpectrumManager:
 
     # --- SCALED SUBTRACTION: apertura pannello ---
     def apri_sottrazione_scalata(self):
+        if self._refuse_if_panel_open("Scaled Subtraction"):
+            return
         sel = self.file_listbox.curselection()
         if len(sel) != 2:
             messagebox.showwarning("Scaled Subtraction", "Seleziona esattamente 2 spettri (A e B, in quest'ordine).")
@@ -1889,6 +1893,8 @@ class LabSpectrumManager:
 
     # --- NORMALIZE: apertura pannello ---
     def apri_normalizzazione(self):
+        if self._refuse_if_panel_open("Normalize"):
+            return
         sel = self._selezione_effettiva()
         if not sel:
             messagebox.showwarning("Normalize", "Seleziona almeno uno spettro.")
@@ -2075,6 +2081,8 @@ class LabSpectrumManager:
 
     # --- BASELINE: apertura pannello ---
     def apri_baseline(self):
+        if self._refuse_if_panel_open("Baseline"):
+            return
         sel = self._selezione_effettiva()
         if len(sel) != 1:
             messagebox.showwarning("Baseline", "Seleziona esattamente uno spettro FTIR.")
@@ -2354,6 +2362,8 @@ class LabSpectrumManager:
 
     # --- BASELINE ADATTIVA: apertura pannello ---
     def apri_baseline_adattiva(self):
+        if self._refuse_if_panel_open("Adaptive Baseline"):
+            return
         sel = self._selezione_effettiva()
         if len(sel) != 1:
             messagebox.showwarning("Adaptive Baseline", "Seleziona esattamente uno spettro.")
@@ -2534,6 +2544,8 @@ class LabSpectrumManager:
 
     # --- SMOOTHING: apertura pannello ---
     def apri_smoothing(self):
+        if self._refuse_if_panel_open("Smoothing"):
+            return
         sel = self._selezione_effettiva()
         if len(sel) != 1:
             messagebox.showwarning("Smoothing", "Seleziona esattamente uno spettro.")
@@ -2715,6 +2727,8 @@ class LabSpectrumManager:
 
     # --- DERIVATA: apertura pannello ---
     def apri_derivata(self):
+        if self._refuse_if_panel_open("Derivative"):
+            return
         sel = self._selezione_effettiva()
         if len(sel) != 1:
             messagebox.showwarning("Derivative", "Seleziona esattamente uno spettro.")
@@ -2843,6 +2857,8 @@ class LabSpectrumManager:
 
     # --- SHIFT / SCALE: apertura pannello ---
     def apri_shift_scale(self):
+        if self._refuse_if_panel_open("Shift / Scale"):
+            return
         sel = self._selezione_effettiva()
         if not sel:
             messagebox.showwarning("Shift / Scale", "Select at least one spectrum.")
@@ -3080,6 +3096,8 @@ class LabSpectrumManager:
         un fit sospeso salvato con Save Session) - sullo spettro e con lo stato (picchi,
         range, forma, offset) che aveva al momento del salvataggio, senza richiedere una
         selezione in lista."""
+        if self._refuse_if_panel_open("Deconvolution"):
+            return
         if restore is None:
             sel = self._selezione_effettiva()
             if len(sel) != 1:
@@ -3512,6 +3530,8 @@ class LabSpectrumManager:
 
     # --- TRIM: apertura pannello ---
     def apri_trim(self):
+        if self._refuse_if_panel_open("Trim"):
+            return
         sel = self._selezione_effettiva()
         if len(sel) != 1:
             messagebox.showwarning("Trim", "Seleziona esattamente uno spettro.")
@@ -3739,9 +3759,7 @@ class LabSpectrumManager:
         tk.Button(btn, text="Cancel", command=self._lb_cancel).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
 
     def open_linear_baseline(self):
-        panel = self._pannello_attivo()
-        if panel:
-            messagebox.showwarning("Linear Baseline", f"Close the {panel} panel first (Apply or Cancel).")
+        if self._refuse_if_panel_open("Linear Baseline"):
             return
         sel = self._selezione_effettiva()
         if len(sel) != 1:
@@ -5345,6 +5363,15 @@ class LabSpectrumManager:
             self.file_listbox.selection_set(0)
             return (0,)
         return sel
+
+    def _refuse_if_panel_open(self, title):
+        """True (with a warning) while an operation panel is open. Two panels would share the graph and its
+        mouse events, and applying one would redraw the plot under the other. Closing the open one here
+        instead would silently discard unapplied work (e.g. the peaks of a deconvolution)."""
+        panel = self._pannello_attivo()
+        if panel:
+            messagebox.showwarning(title, f"Close the {panel} panel first (Apply or Cancel).")
+        return panel is not None
 
     def _pannello_attivo(self):
         """Restituisce il nome del pannello operativo aperto, o None."""

@@ -150,11 +150,15 @@ Loaded spectra are stored in `self.spectra` (dict):
   line starts only after a 6 px movement, so a plain click changes nothing. Events are ignored while the toolbar zoom/pan
   is active (a message says so). The axis limits are set once on opening, so editing never moves a zoomed view;
   `toolbar.update()` makes Home return to that view. `_lb_entry_commit()` reads only the boxes whose text differs from
-  what was written, so exact values are not replaced by their 6-digit display. Opening is refused while another panel is
-  open (the other `apri_*` methods do not check this). Result `<name>_linbl`, metadata `Linear Baseline Point 1/2`,
+  what was written, so exact values are not replaced by their 6-digit display. Result `<name>_linbl`, metadata `Linear Baseline Point 1/2`,
   `Slope`, `Intercept`. Identifiers, comments and messages of this tool are English. Tests:
   `tests/test_linear_baseline.py` (synthetic matplotlib mouse events). Also tried in the real window with Tk events on
   the canvas and the toolbar zoom button, on synthetic UV-Vis data only (not on FTIR, not with a physical mouse)
+- `_refuse_if_panel_open(title)` — first statement of every panel opener (`apri_*`, `open_linear_baseline`): only one
+  operation panel can be open, also the same tool cannot be reopened over itself. It refuses instead of closing the open
+  panel, so unapplied work is not lost. A new tool needs this call, an entry in `_pannello_attivo()` and in
+  `_cursor_panel_attivo()`, and a row in `tests/test_one_panel_at_a_time.py`. The Spectrum simulator is a separate
+  window and is not affected
 - `hide_selected()` / `show_selected()` (and the listbox's right-click Hide/Show) — exclude a
   spectrum from the graph and cursor readout without removing it; still listed (greyed out) and
   still present in the data table and metadata panel

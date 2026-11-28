@@ -153,6 +153,9 @@ export — see Dependencies.
 
 ## Processing tools
 
+One operation panel is open at a time: to switch tool, close the current one with *Apply* or *Cancel* first (the Spectrum
+simulator, a window of its own, is always available).
+
 - **Scattering correction** — estimates and subtracts a baseline of the form
   `VS · (λ/1000)^-P − M·λ + Offset`, with a constrained auto-fit (SLSQP) over the whole spectrum
   by default: the power term models Rayleigh (P≈4, small particles) to Mie (P down to 1, large
