@@ -190,7 +190,7 @@ simulator, a window of its own, is always available).
   1.592 at 589 nm, with the dispersion of polystyrene) and the density (1.055 g/mL) instead of the lipid fields; it is
   meant for a size standard such as a 100 nm carboxyl latex (the polystyrene index dispersion is approximate).
   Checked on a certified carboxyl latex lot (TEM 130 nm, CV 10.4 %, 4.2 % w/v; sold as "0.1 µm"): the absolute spectrum
-  predicted from the certificate with no free parameter is within 0-8 % at 1:200-1:400 (k = 1.00 and 1.08, shape within
+  predicted from the certificate with no free parameter is within 0-8 % at 1:200-1:400 (k = 0.99 and 1.08, shape within
   2 %), the measured exponent P (3.35-3.53) agrees with the theory at 130 nm, and DLS (Z-average as the diameter) predicts
   the UV amplitude within 6-17 % and its shape within 2-5 %. DLS Z-average is 6-27 % above the TEM diameter at 90°
   (135 nm at 173°), and the 100 nm liposomes give 80 nm from the UV against 126 nm from DLS (agreement at 200 nm: 170 against

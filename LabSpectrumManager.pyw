@@ -19,7 +19,7 @@ except ImportError:
     HAS_DND = False
 
 # ---- Version and update check (Help > Check for updates...) -----------------------------------------------------------
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 GITHUB_REPO = "milanone/LabSpectrumManager"
 PROGRAM_FILE = "LabSpectrumManager.pyw"
 
@@ -490,7 +490,9 @@ def solid_sphere_amplitude(lam, d, sigma, c_pct_wv=1.0, path_cm=1.0, n589=1.592,
         w, diam = np.array([1.0]), np.array([float(d)])
     volume = float(np.sum(w * np.pi / 6 * diam ** 3)) * 1e-21                           # cm^3, number-weighted mean
     n_per_cm3 = (c_pct_wv / 100.0) / density / volume
-    C = vesicle_population(lam, d, sigma, d / 2, dn, acc_deg, nbin)                     # nm^2 (a 1 nm water core is kept)
+    # shell = infinity: vesicle_population() then limits it to each particle's own radius minus 1 nm (a negligible water
+    # core). With the median radius, every sphere larger than the median would be hollow.
+    C = vesicle_population(lam, d, sigma, np.inf, dn, acc_deg, nbin)                    # nm^2
     return n_per_cm3 * C * 1e-14 * path_cm / np.log(10)
 
 
@@ -854,8 +856,6 @@ These are estimates of order of magnitude:
 
 The number of particles is the solids concentration divided by the density and by the mean volume of the population. The index is the one entered at 589 nm, varying with wavelength as for polystyrene; for another material this is only an approximation.
 
-> With broad distributions of solid spheres the calculated absorbance is too low: negligible up to σ 0.1, about 4 % at σ 0.2 and about 13 % at σ 0.3 (130 nm particles). Size standards (σ about 0.05-0.1) are not affected.
-
 # simresults | Simulator: results and accuracy
 
 ## The quantities
@@ -875,7 +875,7 @@ For solid spheres of known index there is no shell, and k mainly checks the conc
 
 ## Size, width and amplitude
 
-> A smooth turbidity spectrum does not fix diameter and width at the same time. For a 130 nm latex, widening σ from 0.2 to 0.5 moves the best median from 124 to 64 nm while k goes from 1.2 to 2.4. A small residual alone does not prove that a size is right.
+> A smooth turbidity spectrum does not fix diameter and width at the same time. For a 130 nm latex, widening σ from 0.2 to 0.5 moves the best median from 123 to 58 nm while k goes from 1.2 to 1.5. A small residual alone does not prove that a size is right.
 
 The known concentration is the main constraint: use **Fit size** with k = 1 (or with a k calibrated on a reference sample) when the concentration is reliable. A 5 % error in diameter corresponds to about 12 % in amplitude, so the concentration should be known within about 20 %.
 
@@ -900,7 +900,7 @@ The two techniques weight the distribution differently: DLS (Z-average) by scatt
 ## Observed accuracy
 
 | Sample | Result |
-| Latex standard, certified 130 nm | at 500 nm absorbance 0.25-0.47: spectrum predicted from the certificate within 0-8 %, shape within 2 %; at absorbance 0.15: 27 % above the prediction (uncertain dilution) |
+| Latex standard, certified 130 nm | at 500 nm absorbance 0.25-0.47: spectrum predicted from the certificate within 8 %, shape within 2 %; at absorbance 0.15: 26 % above the prediction (uncertain dilution) |
 | Unilamellar liposomes, DLS 177 nm | 170 nm from the spectrum, k = 1.1 |
 | Unilamellar liposomes, DLS 126 nm | 80 nm from the spectrum, k = 0.8: the two techniques disagree |
 | Liposomes extruded 3 times through 450 nm, DLS about 300 nm (broad) | about 630 nm with 4 lamellae: model-dependent, size not determined by the spectrum alone |

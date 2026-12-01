@@ -191,6 +191,19 @@ class TestSolidSphere(unittest.TestCase):
         got = lsm.solid_sphere_amplitude(lam, d, 0.0, pct, 1.0, n589, rho, acc_deg=0.0)[0]
         self.assertAlmostEqual(got / ref, 1.0, delta=0.01)
 
+    def test_every_sphere_of_a_broad_population_is_solid(self):
+        """The population is the weighted sum of solid spheres: none of them, however large, has a water core."""
+        d, sigma, pct = 130.0, 0.3, 0.005
+        z = np.linspace(-2.5, 2.5, 11)
+        w = np.exp(-z ** 2 / 2)
+        w /= w.sum()
+        diam = d * np.exp(sigma * z)
+        dn = 1.592 + (lsm._ps_dispersion(self.lam) - lsm._ps_dispersion(589.0)) - lsm._water_index(self.lam)
+        cross = sum(wi * lsm.vesicle_turbidity(self.lam, di, di / 2, dn) for wi, di in zip(w, diam))
+        number = (pct / 100) / 1.055 / (np.sum(w * np.pi / 6 * diam ** 3) * 1e-21)
+        np.testing.assert_allclose(lsm.solid_sphere_amplitude(self.lam, d, sigma, pct), number * cross * 1e-14 / np.log(10),
+                                   rtol=2e-3)
+
     def test_the_apparent_P_of_a_100_nm_polystyrene_sphere_is_near_four(self):
         lam = np.arange(350.0, 801.0, 10.0)
         P = lsm.fit_power_law(lam, lsm.solid_sphere_amplitude(lam, 100.0, 0.0, 0.01), m=0.0)[1]

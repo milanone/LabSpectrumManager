@@ -63,9 +63,9 @@ parameter). (b) Measured / predicted ratio against wavelength.*
 
 | Sample | Dilution | Solids (% w/v) | k (400-800 nm) | Shape residual | Diameter for k = 1 | P (400-800) |
 |---|---|---|---|---|---|---|
-| L3 | 1:200 | 0.0210 | 1.00 | 1.6 % | 130 nm | 3.53 |
+| L3 | 1:200 | 0.0210 | 0.99 | 1.6 % | 130 nm | 3.53 |
 | L2 | 1:400 | 0.0105 | 1.08 | 2.0 % | 135 nm | 3.45 |
-| L1 | 1:800 | 0.0053 | 1.27 | 3.3 % | 146 nm | 3.35 |
+| L1 | 1:800 | 0.0053 | 1.26 | 3.3 % | 146 nm | 3.35 |
 
 The most concentrated sample (A(532 nm) = 0.37) reproduces the certified lot exactly in scale and shape. The
 excess in the dilute samples is a *higher* absorbance than predicted, and it grows toward the red (Fig. 1b), where
@@ -203,7 +203,7 @@ they differ, the difference carries information (a tail, a multilamellar fractio
   3.0 at 180 nm and stays near 2.9-2.8 from 190 to 250 nm; for vesicles it is 2.5-2.7 from 120 to 250 nm and 2.0 at
   400 nm: above about 190 nm a spectrum alone gives the size only through the absolute amplitude and the width.
 * **A smooth spectrum is degenerate in diameter and width.** For the latex L1 (earlier analysis, nominal 4 % solids), widening σ from 0.2 to 0.5 moves
-  the best median from 124 to 64 nm while k goes from 1.2 to 2.4: the shape alone cannot fix both, which is why the
+  the best median from 123 to 58 nm while k goes from 1.2 to 1.5: the shape alone cannot fix both, which is why the
   absolute amplitude (known concentration) is the key constraint.
 * **A pure power law with offset 0 and no linear term** is the right empirical model for non-absorbing particles;
   the Rayleigh exponent of about 4 holds only for particles below about 40 nm. A free offset or slope makes P a poor size
@@ -284,6 +284,11 @@ smaller size from the spectrum than the intensity-weighted DLS Z-average, as for
 This is compatible with the discrepancy but does not prove it: the simulator assumes sigma = 0.2.
 
 ## 10. Reproducing the numbers
+
+Up to version 1.1.0 of the program the solid spheres larger than the median diameter were computed with a water core
+(shell as thick as the median radius). Version 1.1.1 computes them solid. The latex figures of sections 3.1 and 7
+above are the recomputed ones; at the widths of section 3.2 (sigma 0.05) the change is below 0.1 %. The figures and
+the 16-19 % shape residual of the two-peak DLS decompositions (broad peaks) were not recomputed.
 
 `py report/make_figures.py` from the repository root (needs the data folders `size da spettro scattering/20251118
 Lipo varie size`, `20261118 lipo vuoti varie size DLS`, `20261119 lattice 100 nm`, `20261119 DLS lattice e
