@@ -19,7 +19,7 @@ except ImportError:
     HAS_DND = False
 
 # ---- Version and update check (Help > Check for updates...) -----------------------------------------------------------
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 GITHUB_REPO = "milanone/LabSpectrumManager"
 PROGRAM_FILE = "LabSpectrumManager.pyw"
 
@@ -625,11 +625,11 @@ Only one tool panel can be open at a time: close it with **Apply** or **Cancel**
 | [Average Selected](#average) | two or more of the same type | `avg(...)` |
 | [Scaled Subtraction](#subtraction) | two of the same type | `<A>_minus_<k>x<B>` |
 | [Scattering Correction](#scattering) | one, not FTIR | `<name>_corr` |
-| [Normalize Selected](#normalize) | one or more of the same type | `<name>_norm<X>` |
+| [Normalize](#normalize) | one or more of the same type | `<name>_norm<X>` |
 | [Baseline (FTIR)](#baseline) | one FTIR spectrum | `<name>_blc` |
 | [Adaptive Baseline](#adaptive) | one | `<name>_abl` |
 | [Linear Baseline](#linear) | one | `<name>_linbl` |
-| [Smooth Selected](#smooth) | one | `<name>_smooth` |
+| [Smoothing](#smooth) | one | `<name>_smooth` |
 | [Derivative](#derivative) | one | `<name>_d1` or `<name>_d2` |
 | [Shift / Scale](#shift) | one or more of the same type | `<name>_ss` |
 | [Deconvolution](#deconvolution) | one | `<name>_fit`, `<name>_L1`, ... |
@@ -673,7 +673,7 @@ The constrained fit uses `scipy`; without it a simpler least-squares solution is
 
 The exponent P changes with the particle size only up to about 130 nm for unilamellar vesicles. To estimate the size of larger particles use the [Spectrum Simulator](#simulator).
 
-# normalize | Normalize Selected
+# normalize | Normalize
 
 Divides each selected spectrum by its own value at the X typed in **λ norm** (nearest data point), so that it equals 1 there. A spectrum whose value at that point is zero is skipped. The preview shows the originals dashed and the normalised curves.
 
@@ -696,7 +696,7 @@ A straight line drawn on the graph and subtracted over the whole spectrum, typic
 
 While the zoom or pan tool of the toolbar is active the mouse acts on the view; switch the tool off to edit the line in the zoomed view. The two points, slope and intercept are stored in the metadata.
 
-# smooth | Smooth Selected
+# smooth | Smoothing
 
 The slider **Amount** sets the smoothing, from none to a window of about 10% of the points.
 
@@ -1414,10 +1414,10 @@ class LabSpectrumManager:
         btn_frame_ops.columnconfigure((0, 1), weight=1, uniform='ops')
         operazioni = [
             ("Scattering Correction", self.apri_correzione_scattering, '#dce8f5'),
-            ("Normalize Selected",    self.apri_normalizzazione,       '#f3e5f5'),
+            ("Normalize",             self.apri_normalizzazione,       '#f3e5f5'),
             ("Baseline (FTIR)",       self.apri_baseline,              '#d7ccc8'),
             ("Adaptive Baseline",     self.apri_baseline_adattiva,     '#c8e6c9'),
-            ("Smooth Selected",       self.apri_smoothing,             '#ffe0b2'),
+            ("Smoothing",             self.apri_smoothing,             '#ffe0b2'),
             ("Deconvolution",         self.apri_deconvoluzione,        '#b3e5fc'),
             ("Trim",                  self.apri_trim,                  '#cfd8dc'),
             ("Derivative",            self.apri_derivata,              '#d1c4e9'),

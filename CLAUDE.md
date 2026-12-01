@@ -165,7 +165,7 @@ Loaded spectra are stored in `self.spectra` (dict):
   median (-4 % at sigma 0.2, -13 % at 0.3); it passes infinity now. Latex k became 0.99 / 1.08 / 1.26 (L3/L2/L1, were
   1.00 / 1.08 / 1.27, as still quoted in the older notes above)
 - Releases: `__version__` and the tag `vX.Y.Z` together, then `gh release create`. 1.1.0 (2026-12-01): Linear
-  Baseline, one panel at a time, Scaled Subtraction fix, program guide. 1.1.1: full simulator guide, numbered `_corr`, solid-sphere fix
+  Baseline, one panel at a time, Scaled Subtraction fix, program guide. 1.1.1: full simulator guide, numbered `_corr`, solid-sphere fix. 1.1.2: buttons "Normalize" and "Smoothing" ("Selected" only on commands that act without a panel), new screenshot
 - `_refuse_if_panel_open(title)` — first statement of every panel opener (`apri_*`, `open_linear_baseline`): only one
   operation panel can be open, also the same tool cannot be reopened over itself. It refuses instead of closing the open
   panel, so unapplied work is not lost. A new tool needs this call, an entry in `_pannello_attivo()` and in
