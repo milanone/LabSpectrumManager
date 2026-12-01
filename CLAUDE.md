@@ -158,8 +158,7 @@ Loaded spectra are stored in `self.spectra` (dict):
   `parse_help()` and the class `HelpWindow`; `open_help()` keeps one window. The text is embedded because the update
   downloads only the `.pyw`. It is a user manual (impersonal, no development notes) and describes the behaviour of the
   code: **change it together with any change of behaviour** (and the README). Known behaviours it warns about:
-  `_sc_applica()` overwrites an existing `<name>_corr`; the binary readers overwrite a spectrum with the same file
-  name; `esporta_csv()` rounds to 4 decimals. `HELP_TOOL_SECTIONS` are indented in the contents. `tests/test_help.py`
+  the binary readers overwrite a spectrum with the same file name; `esporta_csv()` rounds to 4 decimals. `HELP_TOOL_SECTIONS` are indented in the contents. `tests/test_help.py`
 - Releases: `__version__` and the tag `vX.Y.Z` together, then `gh release create`. 1.1.0 (2026-12-01): Linear
   Baseline, one panel at a time, Scaled Subtraction fix, program guide
 - `_refuse_if_panel_open(title)` — first statement of every panel opener (`apri_*`, `open_linear_baseline`): only one

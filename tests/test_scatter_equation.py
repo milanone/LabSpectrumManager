@@ -76,6 +76,22 @@ class TestPanel(unittest.TestCase):
         info = self.app.spectra[name + "_corr"]["info"]
         self.assertIn("0.0123·(λ/1000)^(−2.5)", info["Scatter equation"])
 
+    def test_a_second_correction_does_not_replace_the_first(self):
+        name = self.open_panel()
+        self.app._linked_set(self.app._sc_VS, 0.01)
+        self.app._sc_applica()
+        first = self.app.spectra[name + "_corr"]["df"].to_numpy().copy()
+        self.app.file_listbox.selection_clear(0, "end")
+        self.app.file_listbox.selection_set(0)
+        self.app.apri_correzione_scattering()
+        self.app._linked_set(self.app._sc_VS, 0.02)
+        self.app._sc_applica()
+        self.assertEqual(list(self.app.spectra), [name, name + "_corr", name + "_corr_2"])
+        np.testing.assert_array_equal(self.app.spectra[name + "_corr"]["df"].to_numpy(), first)
+        second = self.app.spectra[name + "_corr_2"]
+        self.assertEqual(list(second["df"].columns), [name + "_corr_2"])
+        self.assertEqual(second["info"]["Sample"], name + "_corr_2")
+
     def test_auto_fit_reports_the_window_and_the_residual(self):
         self.open_panel()
         self.app._sc_auto()

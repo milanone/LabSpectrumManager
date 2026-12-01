@@ -669,8 +669,6 @@ Each parameter has a slider and a box; the buttons 1, 2, 3, 4 set P. The equatio
 
 The constrained fit uses `scipy`; without it a simpler least-squares solution is used. The parameters and the equation are stored in the metadata of the result.
 
-> Applying the correction again to the same spectrum replaces the previous `<name>_corr`. Rename it first to keep it.
-
 The exponent P changes with the particle size only up to about 130 nm for unilamellar vesicles. To estimate the size of larger particles use the [Spectrum Simulator](#simulator).
 
 # normalize | Normalize Selected
@@ -2021,6 +2019,10 @@ class LabSpectrumManager:
         correction = VS * (self._sc_x / 1000.0) ** -P - M * self._sc_x + OFF
         y_corr   = self._sc_y - correction
         new_name = f"{self._sc_name}_corr"
+        counter = 2
+        while new_name in self.spectra:      # a second correction must not replace the first one
+            new_name = f"{self._sc_name}_corr_{counter}"
+            counter += 1
         new_info = dict(self.spectra[self._sc_name]['info'])
         new_info['Sample']         = new_name
         new_info['Derived from']   = self._sc_name
