@@ -19,7 +19,7 @@ except ImportError:
     HAS_DND = False
 
 # ---- Version and update check (Help > Check for updates...) -----------------------------------------------------------
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 GITHUB_REPO = "milanone/LabSpectrumManager"
 PROGRAM_FILE = "LabSpectrumManager.pyw"
 
@@ -530,6 +530,451 @@ def linear_equation(slope, intercept):
     return f"baseline = {slope:.6g}·X {sign} {abs(intercept):.6g}"
 
 
+# ---- Help > Program guide ---------------------------------------------------------------------------------------------
+# The guide lives inside this file because an update downloads this file alone. Markup: "# anchor | Title" starts a
+# section (listed in the contents), "## Title" a subsection, "- " a list item, "> " a boxed note, "| a | b |" table rows
+# (the first one is the header); inline **bold**, `code` and [text](#anchor). It describes the program as it is: change
+# it together with the behaviour (tests/test_help.py checks the links and that every button and menu entry is named).
+HELP_TEXT = """
+# start | Overview
+
+LabSpectrumManager loads, overlays and processes UV-Vis, FTIR, fluorescence and Raman spectra. Every processing tool stores its result as a new spectrum and leaves the source spectrum unchanged.
+
+- [Opening spectra](#open)
+- [The main window](#window)
+- [The list of spectra](#list)
+- [Processing tools](#tools)
+- [Saving, exporting and figures](#save)
+- [Updates and installation](#updates)
+
+## A typical session
+
+- Open one or more files (`File > Open Files`, or drag them onto the window).
+- Select a spectrum in the list on the right.
+- Press the button of a tool, adjust it while watching the preview, then press **Apply** (or **Cancel**).
+- Save the work with `File > Save Session...`, or export the values with `File > Export CSV`.
+
+# open | Opening spectra
+
+Files are opened with `File > Open Files (.dsp, .dsw, .sp, .spc, .vspd, .csv)`, by dragging them onto the window (this needs the package `tkinterdnd2`), or by giving them on the command line.
+
+| Extension | Content | Notes |
+| `.dsp` | UV-Vis | binary file |
+| `.dsw` | UV-Vis, Varian/Agilent Cary WinUV | only the first trace of the file is read |
+| `.sp` | FTIR, PerkinElmer | binary file |
+| `.spc` | Fluorescence, Shimadzu RF-5301 | |
+| `.spc` | UV-Vis, Shimadzu UV-1900 (UVProbe) | read as absorbance |
+| `.vspd` | UV-Vis, Shimadzu LabSolutions UV-Vis | read as absorbance |
+| `.csv` | UV-Vis or FTIR | see below |
+
+> For `.dsp`, `.dsw`, `.sp`, `.spc` and `.vspd` files the spectrum takes the name of the file: opening a second file with the same name replaces the first spectrum.
+
+## CSV files
+
+In a plain CSV file (comma separated) the first column is X and every other column is a spectrum. The file is taken as FTIR when the largest X value is above 2000, otherwise as UV-Vis. CSV exports of the Cary software, with one pair of columns for each spectrum, are recognised too. A Cary "Scan Analysis Report" holds only parameters and contains no spectrum to load. Values read from CSV files are rounded to 4 significant digits.
+
+## BMG plate-reader CSV
+
+An export of absorbance spectra from a BMG microplate reader gives one spectrum for each well, named `<file>_<well>`. When a raw export contains wells marked `Blank`, the program asks whether to subtract the mean of all the blank wells from the samples. An export that is already blank-corrected is loaded as it is.
+
+## Pasting from the clipboard
+
+Two columns of numbers (X and Y), copied for example from a spreadsheet, become a new spectrum: click on the graph and press `Ctrl+V`, or right-click on the graph and choose **Paste from clipboard**. Columns may be separated by tabs, semicolons (with decimal comma), spaces or commas. A header line gives the name of the spectrum and helps to recognise its type; when the type is not clear the program asks for it (UV-Vis, FTIR or Raman). Pasting is not available while a tool panel is open.
+
+# window | The main window
+
+The window has three parts: the data table on the left, the graph in the centre, and on the right the list of spectra, the tool buttons and the metadata. The borders between them can be dragged. The right part scrolls when it is taller than the window.
+
+## Data table
+
+One column for X and one for each spectrum; a cell is empty where a spectrum has no point at that X. Column borders can be dragged. Rows are selected with a click (`Shift` or `Ctrl` to extend, `Ctrl+A` for all) and copied with `Ctrl+C`, header included, ready to paste into a spreadsheet. The right-click menu offers the same commands.
+
+## Graph
+
+The toolbar above the graph returns to the first view (house), goes back and forward between views, pans, zooms on a rectangle, adjusts the margins and saves the image.
+
+Moving the pointer over the graph shows a vertical cursor with X and the value of each visible spectrum at the nearest point. The box places itself away from the curves and can be dragged elsewhere. The cursor is off while a tool panel is open. The spectra selected in the list are drawn thicker.
+
+## Metadata
+
+Below the tool buttons: the information read from each file and, for calculated spectra, the operation, the source spectrum and the parameters used.
+
+# list | The list of spectra
+
+A click selects a spectrum and a second click deselects it; several spectra can be selected at the same time. With only one spectrum loaded, it is selected automatically.
+
+- **Remove Selected** removes the selected spectra; **Clear All** removes everything.
+- **Hide Selected** and **Show Selected** take spectra off the graph and the cursor without removing them. A hidden spectrum is greyed in the list and stays in the data table and in the exported CSV.
+
+The right-click menu of the list also offers:
+
+- **Copy X,Y values to clipboard**.
+- **Copy for Origin**: tab-separated values with the Long Name, Units and Comments rows, for one or several spectra.
+- **Rename...** (one spectrum).
+- **Move up**, **Move down**, **Move to top**, **Move to bottom**: the order of the list is the order of the graph colours and of the exported columns.
+
+# tools | Processing tools
+
+A tool works on the spectrum or spectra selected in the list. Its panel appears below the buttons and the graph shows the preview. **Apply** stores the result as a new spectrum; **Cancel** discards it.
+
+Only one tool panel can be open at a time: close it with **Apply** or **Cancel** before opening another one. Removing, renaming and moving spectra also require the panel to be closed. The [Spectrum Simulator](#simulator) has a window of its own and is always available.
+
+| Button | Spectra to select | Result |
+| [Average Selected](#average) | two or more of the same type | `avg(...)` |
+| [Scaled Subtraction](#subtraction) | two of the same type | `<A>_minus_<k>x<B>` |
+| [Scattering Correction](#scattering) | one, not FTIR | `<name>_corr` |
+| [Normalize Selected](#normalize) | one or more of the same type | `<name>_norm<X>` |
+| [Baseline (FTIR)](#baseline) | one FTIR spectrum | `<name>_blc` |
+| [Adaptive Baseline](#adaptive) | one | `<name>_abl` |
+| [Linear Baseline](#linear) | one | `<name>_linbl` |
+| [Smooth Selected](#smooth) | one | `<name>_smooth` |
+| [Derivative](#derivative) | one | `<name>_d1` or `<name>_d2` |
+| [Shift / Scale](#shift) | one or more of the same type | `<name>_ss` |
+| [Deconvolution](#deconvolution) | one | `<name>_fit`, `<name>_L1`, ... |
+| [Trim](#trim) | one | `<name>_trim` |
+| [Spectrum Simulator](#simulator) | one UV-Vis spectrum | no new spectrum |
+
+Numbers typed in the boxes are written with a decimal point.
+
+# average | Average Selected
+
+Point-by-point mean of the selected spectra, calculated at once without a panel. No interpolation is made: where the X values differ, the mean at each X uses only the spectra that have a point there. Spectra with different X steps should therefore not be averaged.
+
+# subtraction | Scaled Subtraction
+
+Calculates `Result = A − k × B`, for example to remove a solvent or blank contribution. A is the selected spectrum that comes first in the list; **Swap A ↔ B** exchanges the two.
+
+- The slider sets k from -5 to 5; the left and right arrow keys change it by 0.001.
+- **Ref** draws another loaded spectrum as a dotted reference.
+- The values of B are taken at the X values of A without interpolation, so the two spectra need the same X points.
+
+# scattering | Scattering Correction
+
+Estimates the light scattered by suspended particles and subtracts it:
+
+`{SCATTER_FORM}`
+
+| Parameter | Meaning |
+| **VS** | value of the power-law term at 1000 nm |
+| **P** | exponent: 4 for particles much smaller than the wavelength (Rayleigh), lower for larger particles (Mie) |
+| **Slope (m)** | linear term for a residual drift of the baseline |
+| **Offset** | constant term |
+
+Each parameter has a slider and a box; the buttons 1, 2, 3, 4 set P. The equation with the current values is shown in the panel and **Copy equation** copies it. The two vertical lines on the graph limit the fit window (by default the whole spectrum).
+
+**Auto (fit window)** fits the parameters in the window, keeping the scattering curve at or below the spectrum. A parameter is held at its value by **fix slope** (set by default) or **fix P**.
+
+- **fix offset = 0** fits the pure power law by plain least squares, which is the appropriate model for particles that do not absorb, such as liposomes.
+- **keep under data** (with the offset fixed) keeps the curve below the experimental points also in that case; points at or below zero are left out of this condition.
+
+The constrained fit uses `scipy`; without it a simpler least-squares solution is used. The parameters and the equation are stored in the metadata of the result.
+
+> Applying the correction again to the same spectrum replaces the previous `<name>_corr`. Rename it first to keep it.
+
+The exponent P changes with the particle size only up to about 130 nm for unilamellar vesicles. To estimate the size of larger particles use the [Spectrum Simulator](#simulator).
+
+# normalize | Normalize Selected
+
+Divides each selected spectrum by its own value at the X typed in **λ norm** (nearest data point), so that it equals 1 there. A spectrum whose value at that point is zero is skipped. The preview shows the originals dashed and the normalised curves.
+
+# baseline | Baseline (FTIR)
+
+A baseline defined by two anchor points, for FTIR spectra. The two vertical lines are dragged on the graph, or their positions are typed in **Anchor 1** and **Anchor 2**. The baseline joins the points of the spectrum under the two lines and stays constant beyond each of them. For a linear drift that continues over the whole range use [Linear Baseline](#linear).
+
+# adaptive | Adaptive Baseline
+
+An automatic lower envelope of the spectrum. The slider goes from a flat line at the minimum of the spectrum (left) to a baseline that closely follows the signal (right). The preview shows the spectrum and the baseline; the corrected spectrum appears after **Apply**.
+
+# linear | Linear Baseline
+
+A straight line drawn on the graph and subtracted over the whole spectrum, typically to correct a linear drift.
+
+- Drag across the graph to draw a new line, or drag one of its two ends to adjust it.
+- The values can be typed in the X and Y boxes of **Point 1** and **Point 2**.
+- X moves to the nearest data point. Y is free: the ends need not lie on the spectrum.
+- The line is extended beyond the two points. The graph shows the spectrum, the line and the corrected trace.
+
+While the zoom or pan tool of the toolbar is active the mouse acts on the view; switch the tool off to edit the line in the zoomed view. The two points, slope and intercept are stored in the metadata.
+
+# smooth | Smooth Selected
+
+The slider **Amount** sets the smoothing, from none to a window of about 10% of the points.
+
+- **Moving avg**: repeated moving average.
+- **Sav-Golay**: Savitzky-Golay filter (local polynomial fit of order 2, 3 or 4), which preserves peak height and shape better.
+
+# derivative | Derivative
+
+First or second derivative (**Order**) from a Savitzky-Golay local polynomial fit, expressed per unit of X. **Smooth** sets the window: a small window gives a noisy derivative. The polynomial order is chosen with **Poly**. The calculation assumes evenly spaced X values.
+
+# shift | Shift / Scale
+
+Calculates `Y_new = Y × Factor + Offset` for all the selected spectra; the multiplication comes first, so the offset is in the final units. The other visible spectra of the same type stay on the graph as a reference.
+
+# deconvolution | Deconvolution
+
+Fits a sum of peaks plus a constant offset. The fit needs `scipy`.
+
+- With **Add/remove peaks** ticked, a left click on the graph adds a peak and a right click removes the nearest one.
+- The fit range is set by dragging the two vertical lines or with **From** and **To**.
+- **Profile** chooses Lorentzian, Gaussian or pseudo-Voigt peaks.
+- **Fit** optimises position, width, height and offset. **Clear peaks** starts again.
+- The box lists centre, width at half height (FWHM), height, area and R². **Copy results** copies it.
+
+> Peaks and offset are constrained to be positive or zero. A spectrum with negative values or a sloping background needs a baseline correction first.
+
+**Apply** stores the total fit and one spectrum for each peak. A fit that has not been applied yet can be saved with `File > Save Session...` and resumed later.
+
+# trim | Trim
+
+Keeps a part of a spectrum. Drag the two vertical lines or type the limits in **From** and **To**; the limits always fall on data points.
+
+# simulator | Spectrum Simulator
+
+Compares a measured UV-Vis spectrum of a suspension with the spectrum predicted by Mie theory, in absolute scale. It needs `scipy`. The simulator works on the selected spectrum, in a window of its own.
+
+- **Sample type**: lipid vesicles (concentration in mg/mL of lipid) or solid spheres such as a polystyrene latex standard (concentration in % w/v of solids).
+- The fields give the concentration, dilution, loss and optical path; the diameter, width and number of lamellae of the particles; the composition and optical properties; the wavelength window. Resting the pointer on a field shows its explanation.
+- The upper graph shows measurement and theory, the lower one their difference. Below are the residual (rms) and the amplitude factor k that would make them agree.
+- **Fit size** finds the diameter that gives the smallest residual for the current k; **Fit size + amplitude** also calculates k; **Update** redraws.
+
+> The shape of the spectrum is the reliable information about the size. The absolute amplitude of vesicles depends on the assumed shell (thickness and refractive index) by a factor of 2 to 3: calibrate k on a sample of known structure before using it to count lamellae. The collection half-angle is a property of the instrument and is assumed to be 10°; for large particles it is hard to separate from the size.
+
+# save | Saving, exporting and figures
+
+## Sessions
+
+`File > Save Session...` saves all the loaded spectra, including the calculated ones and which are hidden, in a `.lsmsession` file. `File > Open Session...` replaces the current contents with a saved session. Tool panels must be closed before saving, except Deconvolution.
+
+> Open only session files from a trusted source: the format can contain executable code.
+
+## Export CSV
+
+`File > Export CSV` writes all the spectra, hidden ones included, in one comma-separated file with X in the first column.
+
+> The values are written with 4 decimals. Very small signals, such as derivatives, lose precision: copy them with the right-click menu of the list instead.
+
+## Figures
+
+- The disk button of the graph toolbar saves an image.
+- `File > Save Figure (pickle)` saves the graph as a figure that can be edited later.
+- `File > Edit Figure...` opens the graph in the figure editor of PlotStyleKit (titles, labels, line styles, legend, export to PNG, PDF or SVG).
+- `File > PlotStyleKit...` sets the folder of PlotStyleKit, an optional component that provides the plot style and the editor.
+
+## Closing
+
+`File > Exit` and the close button ask for confirmation when there are calculated or pasted spectra that have not been exported or saved in a session.
+
+# updates | Updates and installation
+
+## Updates
+
+`Help > Check for updates...` compares this version ({VERSION}) with the latest published one. If a newer version exists, **Download...** saves it as `LabSpectrumManager_<version>.pyw` in the chosen folder. The running program is not replaced: close it and start the new file.
+
+> A shortcut or file association that starts the old file must be pointed to the new one.
+
+The check contacts GitHub only when chosen.
+
+## Requirements
+
+Python with `numpy`, `pandas` and `matplotlib`. Optional: `scipy` (fits and simulator), `tkinterdnd2` (drag and drop), PlotStyleKit (plot style and figure editor). The program is started with `pythonw LabSpectrumManager.pyw`, optionally followed by spectrum files.
+
+The source code and the instructions for reporting a file that does not load are at github.com/milanone/LabSpectrumManager (MIT licence, Francesco Milano). The guide opens with `Help > Program guide` or the `F1` key.
+""".replace("{SCATTER_FORM}", SCATTER_FORM).replace("{VERSION}", __version__)
+
+HELP_TOOL_SECTIONS = ("average", "subtraction", "scattering", "normalize", "baseline", "adaptive", "linear", "smooth",
+                      "derivative", "shift", "deconvolution", "trim", "simulator")
+
+_HELP_INLINE = re.compile(r"(\*\*.+?\*\*|`.+?`|\[[^\]]+\]\(#[\w-]+\))")
+
+
+def help_runs(text):
+    """Splits a line of the guide into (text, style, anchor) runs; style is '', 'b', 'code' or 'link'."""
+    runs = []
+    for part in _HELP_INLINE.split(text):
+        if not part:
+            continue
+        if part.startswith("**") and part.endswith("**") and len(part) > 4:
+            runs.append((part[2:-2], "b", None))
+        elif part.startswith("`") and part.endswith("`") and len(part) > 2:
+            runs.append((part[1:-1], "code", None))
+        elif part.startswith("[") and "](#" in part:
+            label, anchor = part[1:-1].split("](#")
+            runs.append((label, "link", anchor))
+        else:
+            runs.append((part, "", None))
+    return runs
+
+
+def parse_help(text):
+    """The guide as blocks: ('h1', title, anchor), ('h2'|'p'|'li'|'note', line, None), ('table', rows of cells, None)."""
+    blocks = []
+    for line in (ln.strip() for ln in text.splitlines()):
+        if not line:
+            continue
+        if line.startswith("## "):
+            blocks.append(("h2", line[3:], None))
+        elif line.startswith("# "):
+            anchor, title = (s.strip() for s in line[2:].split("|", 1))
+            blocks.append(("h1", title, anchor))
+        elif line.startswith("|"):
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if blocks and blocks[-1][0] == "table":
+                blocks[-1][1].append(cells)
+            else:
+                blocks.append(("table", [cells], None))
+        elif line.startswith("- "):
+            blocks.append(("li", line[2:], None))
+        elif line.startswith("> "):
+            blocks.append(("note", line[2:], None))
+        else:
+            blocks.append(("p", line, None))
+    return blocks
+
+
+class HelpWindow(tk.Toplevel):
+    """The program guide in a window of the program: contents on the left, formatted text with links on the right,
+    Back to the previous position and a text search."""
+
+    def __init__(self, master, text=HELP_TEXT):
+        super().__init__(master)
+        self.title(f"LabSpectrumManager {__version__} - Program guide")
+        self.geometry("1020x720")
+        self.sections = []                       # anchors, in the order of the contents list
+        self.history = []                        # scroll positions for Back
+        bar = tk.Frame(self)
+        bar.pack(fill=tk.X, padx=6, pady=(6, 0))
+        self.back_button = tk.Button(bar, text="◀ Back", command=self.back, state=tk.DISABLED)
+        self.back_button.pack(side=tk.LEFT)
+        tk.Button(bar, text="Find next", command=self.find_next).pack(side=tk.RIGHT)
+        self.search_var = tk.StringVar()
+        self.search_entry = tk.Entry(bar, textvariable=self.search_var, width=28)
+        self.search_entry.pack(side=tk.RIGHT, padx=6)
+        self.search_entry.bind("<Return>", lambda e: self.find_next())
+        self.search_status = tk.Label(bar, text="", fg="#c0392b")
+        self.search_status.pack(side=tk.RIGHT)
+
+        paned = tk.PanedWindow(self, orient=tk.HORIZONTAL, sashwidth=4)
+        paned.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+        self.contents = tk.Listbox(paned, width=26, activestyle="none", exportselection=False, font=("Segoe UI", 10),
+                                   borderwidth=0, highlightthickness=0, background="#f0f4f7")
+        paned.add(self.contents)
+        right = tk.Frame(paned)
+        paned.add(right, stretch="always")
+        self.text = tk.Text(right, wrap="word", padx=18, pady=10, borderwidth=0, highlightthickness=0, cursor="arrow",
+                            font=("Segoe UI", 10), spacing3=4, background="#ffffff", foreground="#1a1a1a")
+        scroll = tk.Scrollbar(right, orient=tk.VERTICAL, command=self.text.yview)
+        self.text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._tags()
+        self._render(parse_help(text))
+        self.text.configure(state=tk.DISABLED)
+        self.contents.bind("<<ListboxSelect>>", self._on_contents)
+        self.text.bind("<Button-1>", lambda e: self.text.focus_set())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Control-f>", lambda e: self.search_entry.focus_set())
+
+    def _tags(self):
+        t = self.text
+        t.tag_configure("h1", font=("Segoe UI", 15, "bold"), foreground="#1f5fa8", spacing1=24, spacing3=8)
+        t.tag_configure("h2", font=("Segoe UI", 11, "bold"), spacing1=10, spacing3=2)
+        t.tag_configure("li", lmargin1=14, lmargin2=28)
+        t.tag_configure("note", lmargin1=12, lmargin2=12, rmargin=12, background="#fff6d5", spacing1=6, spacing3=8)
+        t.tag_configure("rowfirst", lmargin1=10, lmargin2=10, spacing1=6, spacing3=0)
+        t.tag_configure("rowcell", lmargin1=28, lmargin2=28, spacing3=0)
+        t.tag_configure("rowtitle", font=("Segoe UI", 9, "italic"), foreground="#5b6470")
+        t.tag_configure("b", font=("Segoe UI", 10, "bold"))
+        t.tag_configure("code", font=("Consolas", 10), background="#f0f2f5")
+        t.tag_configure("link", foreground="#0563c1", underline=True)
+        t.tag_configure("found", background="#ffd54f")
+        for tag in ("b", "code", "link"):
+            t.tag_raise(tag)                     # an inline style wins over the block's font
+        t.tag_bind("link", "<Enter>", lambda e: t.configure(cursor="hand2"))
+        t.tag_bind("link", "<Leave>", lambda e: t.configure(cursor="arrow"))
+
+    def _insert(self, line, base):
+        for part, style, anchor in help_runs(line):
+            tags = [base]
+            if style:
+                tags.append(style)
+            if anchor:
+                name = "to_" + anchor
+                self.text.tag_bind(name, "<Button-1>", lambda e, a=anchor: self.show(a))
+                tags.append(name)
+            self.text.insert(tk.END, part, tuple(tags))
+
+    def _render(self, blocks):
+        for kind, content, anchor in blocks:
+            if kind == "table":
+                self._table(content)
+                continue
+            if kind == "h1":
+                self.text.mark_set("sec_" + anchor, "end-1c")
+                self.text.mark_gravity("sec_" + anchor, "left")
+                self.sections.append(anchor)
+                tool = anchor in HELP_TOOL_SECTIONS      # indented under 'Processing tools'
+                self.contents.insert(tk.END, "     " + content if tool else content)
+            if kind == "li":
+                self.text.insert(tk.END, "•  ", ("li",))
+            self._insert(content, kind)
+            self.text.insert(tk.END, "\n", (kind,))
+
+    def _table(self, rows):
+        """One row at a time (readable at any window width): the first cell, then the others under their titles."""
+        head = rows[0]
+        for row in rows[1:]:
+            self._insert(row[0], "rowfirst")
+            self.text.insert(tk.END, "\n", ("rowfirst",))
+            for c, cell in enumerate(row[1:], 1):
+                if not cell:
+                    continue
+                self.text.insert(tk.END, head[c] + ":  ", ("rowcell", "rowtitle"))
+                self._insert(cell, "rowcell")
+                self.text.insert(tk.END, "\n", ("rowcell",))
+        self.text.insert(tk.END, "\n")
+
+    def show(self, anchor, remember=True):
+        """Scrolls to a section; the position left is kept for Back."""
+        if remember:
+            self.history.append(self.text.yview()[0])
+            self.back_button.config(state=tk.NORMAL)
+        self.text.yview("sec_" + anchor)
+        i = self.sections.index(anchor)
+        self.contents.selection_clear(0, tk.END)
+        self.contents.selection_set(i)
+        self.contents.see(i)
+
+    def back(self):
+        if self.history:
+            self.text.yview_moveto(self.history.pop())
+            self.contents.selection_clear(0, tk.END)
+        if not self.history:
+            self.back_button.config(state=tk.DISABLED)
+
+    def _on_contents(self, _event=None):
+        sel = self.contents.curselection()
+        if sel:
+            self.show(self.sections[sel[0]])
+
+    def find_next(self):
+        """Highlights the next occurrence after the last one found, starting again from the top at the end."""
+        word = self.search_var.get().strip()
+        old = self.text.tag_ranges("found")
+        start = old[1] if old else "1.0"
+        self.text.tag_remove("found", "1.0", tk.END)
+        self.search_status.config(text="")
+        if not word:
+            return
+        count = tk.IntVar(master=self)
+        pos = self.text.search(word, start, nocase=True, count=count)
+        if not pos:
+            self.search_status.config(text="Not found")
+            return
+        self.text.tag_add("found", pos, f"{pos}+{count.get()}c")
+        self.text.see(pos)
+
+
 class LabSpectrumManager:
     def __init__(self, root):
         self.root = root
@@ -679,8 +1124,12 @@ class LabSpectrumManager:
         self.file_menu.add_command(label="Exit", command=self.on_exit)
         self.menu_bar.add_cascade(label="File", menu=self.file_menu)
         self.help_menu = tk.Menu(self.menu_bar, tearoff=0)
+        self.help_menu.add_command(label="Program guide", accelerator="F1", command=self.open_help)
+        self.help_menu.add_separator()
         self.help_menu.add_command(label="Check for updates...", command=self.check_for_updates)
         self.menu_bar.add_cascade(label="Help", menu=self.help_menu)
+        self._help_win = None
+        self.root.bind('<F1>', lambda e: self.open_help())
         self.root.config(menu=self.menu_bar)
         self.root.protocol("WM_DELETE_WINDOW", self.on_exit)
 
@@ -5626,6 +6075,16 @@ class LabSpectrumManager:
                 parent=self.root):
             self.plotstylekit_dialog()
         return psk is not None
+
+    # ---- Help > Program guide ---------------------------------------------------------------------------------------
+    def open_help(self):
+        """The guide window; a second request brings the open one to the front."""
+        if self._help_win is None or not self._help_win.winfo_exists():
+            self._help_win = HelpWindow(self.root)
+        self._help_win.deiconify()
+        self._help_win.lift()
+        self._help_win.focus_set()
+        return self._help_win
 
     # ---- Help > Check for updates ----------------------------------------------------------------------------------
     def check_for_updates(self):

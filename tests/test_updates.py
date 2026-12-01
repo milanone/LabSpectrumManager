@@ -99,7 +99,7 @@ class TestDialogs(unittest.TestCase):
             self.app = lsm.LabSpectrumManager(self.root)
 
     def test_the_menu_has_the_entry(self):
-        self.assertEqual(self.app.help_menu.entrycget(0, "label"), "Check for updates...")
+        self.assertEqual(self.app.help_menu.entrycget("end", "label"), "Check for updates...")
 
     def test_up_to_date_error_and_nothing_published_are_messages(self):
         with mock.patch.object(lsm.messagebox, "showinfo") as info, mock.patch.object(lsm.messagebox, "showwarning") as warn:

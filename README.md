@@ -109,6 +109,9 @@ PlotStyleKit.
 pythonw LabSpectrumManager.pyw [spectrum_file]
 ```
 
+*Help > Program guide* (or *F1*) opens the manual inside the program: contents list, formatted text with links between
+sections, *Back* and a text search. It is part of the `.pyw` file, so it is available also after an update.
+
 *Help > Check for updates...* asks GitHub (only when chosen, nothing is sent but a generic client name) for the latest
 published version and compares it with the one running (`__version__`). If a newer one exists, the window shows its
 release notes with *Download...* (saves `LabSpectrumManager_<version>.pyw` in a chosen folder: the running file is
@@ -236,6 +239,7 @@ simulator, a window of its own, is always available).
 - `report/size_from_turbidity_report.md` — report on size from UV-Vis turbidity checked against DLS and a latex standard
   (liposomes and latex, tables, figures in `report/figures/`); `report/make_figures.py` rebuilds the figures and prints the
   numbers from the example data (not in the repository)
+- `tests/test_help.py` — the in-program guide: links, every main button and menu entry named, the window
 - `tests/test_linear_baseline.py` — the drawn linear baseline: the line, and the panel driven with mouse events
 - `tests/test_bmg_reader.py` — unit tests for the BMG plate-reader CSV reader (synthetic files;
   run with `python -m unittest discover -s tests -v`)

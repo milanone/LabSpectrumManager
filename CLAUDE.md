@@ -154,6 +154,14 @@ Loaded spectra are stored in `self.spectra` (dict):
   `Slope`, `Intercept`. Identifiers, comments and messages of this tool are English. Tests:
   `tests/test_linear_baseline.py` (synthetic matplotlib mouse events). Also tried in the real window with Tk events on
   the canvas and the toolbar zoom button, on synthetic UV-Vis data only (not on FTIR, not with a physical mouse)
+- Help > Program guide (F1): module-level `HELP_TEXT` (small markup described in the comment above it), `help_runs()` /
+  `parse_help()` and the class `HelpWindow`; `open_help()` keeps one window. The text is embedded because the update
+  downloads only the `.pyw`. It is a user manual (impersonal, no development notes) and describes the behaviour of the
+  code: **change it together with any change of behaviour** (and the README). Known behaviours it warns about:
+  `_sc_applica()` overwrites an existing `<name>_corr`; the binary readers overwrite a spectrum with the same file
+  name; `esporta_csv()` rounds to 4 decimals. `HELP_TOOL_SECTIONS` are indented in the contents. `tests/test_help.py`
+- Releases: `__version__` and the tag `vX.Y.Z` together, then `gh release create`. 1.1.0 (2026-12-01): Linear
+  Baseline, one panel at a time, Scaled Subtraction fix, program guide
 - `_refuse_if_panel_open(title)` — first statement of every panel opener (`apri_*`, `open_linear_baseline`): only one
   operation panel can be open, also the same tool cannot be reopened over itself. It refuses instead of closing the open
   panel, so unapplied work is not lost. A new tool needs this call, an entry in `_pannello_attivo()` and in
