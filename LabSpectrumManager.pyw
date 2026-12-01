@@ -729,14 +729,189 @@ Keeps a part of a spectrum. Drag the two vertical lines or type the limits in **
 
 # simulator | Spectrum Simulator
 
-Compares a measured UV-Vis spectrum of a suspension with the spectrum predicted by Mie theory, in absolute scale. It needs `scipy`. The simulator works on the selected spectrum, in a window of its own.
+The simulator answers the question: what spectrum would a suspension of particles of a given size, composition and concentration give in this spectrophotometer? The theoretical spectrum is calculated with Mie theory and overlaid on the measured one in **absolute scale**, without any free multiplier unless one is asked for. From the comparison a particle size is obtained, and the concentration, the structure of the vesicles or the assumptions can be checked.
 
-- **Sample type**: lipid vesicles (concentration in mg/mL of lipid) or solid spheres such as a polystyrene latex standard (concentration in % w/v of solids).
-- The fields give the concentration, dilution, loss and optical path; the diameter, width and number of lamellae of the particles; the composition and optical properties; the wavelength window. Resting the pointer on a field shows its explanation.
-- The upper graph shows measurement and theory, the lower one their difference. Below are the residual (rms) and the amplitude factor k that would make them agree.
-- **Fit size** finds the diameter that gives the smallest residual for the current k; **Fit size + amplitude** also calculates k; **Update** redraws.
+It applies to UV-Vis spectra of particles that scatter light without absorbing it in the chosen wavelength window: lipid vesicles (liposomes) and solid spheres such as polystyrene latex size standards. It needs `scipy`.
 
-> The shape of the spectrum is the reliable information about the size. The absolute amplitude of vesicles depends on the assumed shell (thickness and refractive index) by a factor of 2 to 3: calibrate k on a sample of known structure before using it to count lamellae. The collection half-angle is a property of the instrument and is assumed to be 10°; for large particles it is hard to separate from the size.
+- [The fields](#simfields)
+- [The physical model](#simmodel)
+- [Reading the results and accuracy](#simresults)
+
+## What is needed before starting
+
+- A spectrum measured against the solvent as blank, with no multiple scattering: an absorbance of about 0.1 to 0.5 at 500 nm is a suitable range.
+- The **concentration** of the stock and the dilution in the cuvette. Without them only the shape of the spectrum carries information.
+- The optical path of the cuvette.
+- For vesicles, the lipid composition; for a latex standard, the certificate of the lot (diameter, solids content, index, density). The nominal size printed on a product may differ from the certified one.
+
+## Procedure
+
+- Select one spectrum in the list and press **Spectrum Simulator**. A separate window opens; the main window stays usable.
+- Choose the **Sample type**.
+- Enter concentration, dilution, loss and path.
+- For vesicles, enter the number of lamellae and the composition.
+- Restrict **λ from** and **λ to** to a window without absorption bands: below about 350-400 nm lipids and other components may absorb. At opening the window covers the whole spectrum.
+- Press **Fit size** to find the diameter predicted by the concentration entered, or **Fit size + amplitude** to let the amplitude factor k vary too.
+- Read the diameter, k, the residual (rms) and the shape of the difference curve, as explained in [Reading the results and accuracy](#simresults).
+
+## The window
+
+At the top are the fields, which are saved nowhere and start from their default values each time the window opens. The plot updates by itself about half a second after a field is edited. If a field holds a value that makes no physical sense (or no number), the plot is not updated. Resting the pointer on a field or button shows its explanation.
+
+| Button | What it does |
+| **Fit size** | tries diameters from 30 to 900 nm and keeps the one with the smallest residual, all the other fields (k included) staying as typed |
+| **Fit size + amplitude** | the same, calculating for every diameter also the factor k that gives the smallest residual; writes both |
+| **Update** | recalculates with the current values |
+
+The width σ, the number of lamellae and the offset are never fitted: they are changed by hand. A fitted diameter close to 30 or 900 nm means that the best value lies outside the range searched.
+
+The upper graph shows the measured spectrum and the theory, the lower graph their difference (measured minus theory). The text underneath repeats the conditions of the calculation, the values of the mixture when cholesterol or PEG-lipid are present, the rms residual and the factor k that would minimise it. The toolbar zooms the graphs and saves them as an image. The simulator creates no new spectrum and writes nothing in the metadata: results to be kept must be noted or saved as an image.
+
+# simfields | Simulator: the fields
+
+## Sample and concentration
+
+| Field | Meaning | Default |
+| **Sample type** | Lipid vesicles, or Solid spheres (latex). Changing it greys out the fields of the other type and sets usual values of concentration and width (10 mg/mL and 0.2 for vesicles, 4 % and 0.05 for spheres) | Lipid vesicles |
+| **Lipid stock (mg/mL)** | total lipid of the stock suspension, cholesterol and PEG-lipid included | 10 |
+| **Solids stock (% w/v)** | the same field for solid spheres: grams of particles per 100 mL of stock | 4 |
+| **Dilution (1:x)** | total dilution in the cuvette: 40 means one part of stock in 40 parts in total; 1 is undiluted | 1 |
+| **Loss (%)** | material lost in the preparation (extrusion, filtration, adsorption) | 0 |
+| **Path (cm)** | optical path of the cuvette | 1 |
+
+The concentration in the cuvette is `stock / dilution × (1 − loss/100)`.
+
+## Size
+
+| Field | Meaning | Default |
+| **Diameter (nm)** | median outer diameter of the population, counted by number | 150 |
+| **Width σ** | width of the log-normal distribution, the spread of ln(diameter): 0.2 is about 20 % relative standard deviation. For comparison with DLS, PDI is about σ² | 0.2 |
+| **Half-angle (°)** | collection half-angle of the instrument | 10 |
+| **Amplitude k** | factor multiplying the theory; 1 is the pure prediction | 1 |
+| **Offset** | constant added to the theory, for an imperfect blank | 0 |
+| **λ from (nm)** and **λ to (nm)** | wavelength window of the comparison and of the fit | whole spectrum |
+
+## Vesicles
+
+| Field | Meaning | Default |
+| **Lamellae** | number of concentric bilayers; extruded vesicles after many passes are usually taken as 1 | 1 |
+| **POPC bilayer (nm)** | thickness of the pure POPC bilayer | 4.5 |
+| **Index excess** | refractive index of the bilayer minus that of water; 0.155 is the value for egg lecithin | 0.155 |
+| **Repeat (nm)** | bilayer plus water gap, used with more than one lamella | 7 |
+| **POPC MW** | molar mass of POPC, g/mol | 760.08 |
+| **POPC area (nm²)** | area of one POPC molecule in the bilayer | 0.65 |
+| **Cholesterol (mol%)** | mole fraction of cholesterol among all lipid molecules | 0 |
+| **PEG-lipid (mol%)** | mole fraction of PEG-lipid, for example DSPE-PEG2000; the rest of the lipid is POPC | 0 |
+| **PEG chain MW** | molar mass of the PEG chain | 2000 |
+| **PEG-lipid MW** | molar mass of the whole PEG-lipid | 2805.5 |
+| **PEG leaflets (0-2)** | leaflets carrying PEG: 2 if the PEG-lipid was mixed in before film formation, 1 for the outer leaflet only, 0 to ignore the PEG | 2 |
+
+For a lipid other than POPC the bilayer thickness, index excess, molar mass and area are replaced with its own values.
+
+## Solid spheres
+
+| Field | Meaning | Default |
+| **Particle index (589 nm)** | refractive index of the particles at 589 nm | 1.592 |
+| **Density (g/mL)** | density of the particles; with the solids content it gives their number | 1.055 |
+
+# simmodel | Simulator: the physical model
+
+## From one particle to the absorbance
+
+A spectrophotometer measures the light that does not reach the detector. For particles that do not absorb, that light is the scattered one, and the apparent absorbance is
+
+`A(λ) = k · path · N · C(λ) / ln 10 + offset`
+
+where N is the number of particles per unit volume and C(λ) the cross-section of one particle as seen by the instrument, averaged over the size distribution. The model assumes single scattering: it does not describe turbid samples in which light is scattered several times.
+
+## Cross-section of one particle
+
+C is calculated with Mie theory (Bohren and Huffman) for a coated sphere in water: for a vesicle the core is water and the coat is the lipid shell. The refractive index of water depends on wavelength (1.333 at 589 nm, 1.343 at 400 nm).
+
+Light scattered at small angles still enters the detector. The part scattered within the **half-angle** is therefore subtracted from the total scattering: `C = total scattering − scattering inside the half-angle`. A half-angle of 0 gives the true extinction.
+
+## Size distribution
+
+The population is log-normal around the median diameter d with width σ, counted by number. The cross-section is averaged over 11 diameters between d·exp(−2.5σ) and d·exp(+2.5σ).
+
+## Number of vesicles
+
+The number of vesicles follows from the lipid concentration: lipid molecules per unit volume divided by the molecules in one vesicle. The latter is the total area of the inner and outer faces of all the bilayers divided by the area per molecule.
+
+## Multilamellar vesicles
+
+A vesicle with n bilayers is treated as a single shell of thickness `n × repeat − (repeat − bilayer)`, with the index excess averaged over the water gaps (`index excess × n × bilayer / thickness`). All n bilayers count in the number of molecules. The diameter must be large enough to contain them (n × repeat well below the radius).
+
+## Cholesterol and PEG-lipid
+
+These are estimates of order of magnitude:
+
+- the mean molar mass follows from the mole fractions (cholesterol 386.65 g/mol);
+- cholesterol reduces the area per molecule by 9 % and thickens the bilayer by 0.4 nm for every 10 mol%, without changing its index;
+- the PEG chains are treated as a thin film of polymer (density 1.2 g/cm³, index excess 0.127 over water) whose scattering adds to the shell, on the number of leaflets chosen.
+
+## Solid spheres
+
+The number of particles is the solids concentration divided by the density and by the mean volume of the population. The index is the one entered at 589 nm, varying with wavelength as for polystyrene; for another material this is only an approximation.
+
+> With broad distributions of solid spheres the calculated absorbance is too low: negligible up to σ 0.1, about 4 % at σ 0.2 and about 13 % at σ 0.3 (130 nm particles). Size standards (σ about 0.05-0.1) are not affected.
+
+# simresults | Simulator: results and accuracy
+
+## The quantities
+
+- **rms residual**: root mean square of measured minus theory, in absorbance units. A systematic trend in the difference curve shows that the model does not describe the sample, even when the rms is small.
+- **k**: factor by which the theory must be multiplied to agree with the measurement. It is calculated by least squares, `k = Σ A·(measured − offset) / Σ A²`, where A is the theory with k = 1.
+
+## Meaning of k
+
+With a correct size, k close to 1 means that concentration and model are consistent. A different value absorbs:
+
+- an error in the lipid or solids concentration (stock, dilution, loss);
+- an error in the shell: the amplitude of a vesicle goes roughly as (thickness × index excess)², so that this is a factor of 2 to 3 of uncertainty;
+- a number of lamellae different from the one assumed: at constant lipid, the amplitude grows with the number of lamellae.
+
+For solid spheres of known index there is no shell, and k mainly checks the concentration and the diameter.
+
+## Size, width and amplitude
+
+> A smooth turbidity spectrum does not fix diameter and width at the same time. For a 130 nm latex, widening σ from 0.2 to 0.5 moves the best median from 124 to 64 nm while k goes from 1.2 to 2.4. A small residual alone does not prove that a size is right.
+
+The known concentration is the main constraint: use **Fit size** with k = 1 (or with a k calibrated on a reference sample) when the concentration is reliable. A 5 % error in diameter corresponds to about 12 % in amplitude, so the concentration should be known within about 20 %.
+
+**Fit size + amplitude** uses the shape only. The exponent of the shape depends on size for solid spheres up to about 180 nm and for vesicles up to about 130 nm; above that the spectra of different sizes look alike.
+
+## Collection half-angle
+
+The 10° value is an assumption: the half-angle depends on the instrument and is not in its specifications. Small particles scatter in all directions, so it hardly matters; large ones scatter forwards. At 532 nm, going from 10° to 5° changes the extinction of a sphere by +1 % (130 nm), +11 % (500 nm) and +28 % (800 nm); going to 20° by −5 %, −34 % and −61 %. Above about 300 nm vesicle size and half-angle cannot be separated. It can be determined with a certified standard of 500-1000 nm.
+
+## Using k to count lamellae
+
+- Measure an extruded unilamellar sample of the same lipid, at known concentration.
+- Fit it with **Fit size + amplitude** and note k.
+- On the unknown sample keep that k, change **Lamellae** and press **Fit size**; compare residuals and difference curves.
+
+The result depends on the assumed shell index and should be confirmed independently (cryo-TEM, SAXS, phosphate assay).
+
+## Comparison with DLS
+
+The two techniques weight the distribution differently: DLS (Z-average) by scattered intensity, which favours the largest particles, while the diameter of the simulator is a number median. They agree best for narrow samples. A larger DLS value may reveal a tail of large particles or aggregates, which changes the turbidity spectrum little.
+
+## Observed accuracy
+
+| Sample | Result |
+| Latex standard, certified 130 nm | at 500 nm absorbance 0.25-0.47: spectrum predicted from the certificate within 0-8 %, shape within 2 %; at absorbance 0.15: 27 % above the prediction (uncertain dilution) |
+| Unilamellar liposomes, DLS 177 nm | 170 nm from the spectrum, k = 1.1 |
+| Unilamellar liposomes, DLS 126 nm | 80 nm from the spectrum, k = 0.8: the two techniques disagree |
+| Liposomes extruded 3 times through 450 nm, DLS about 300 nm (broad) | about 630 nm with 4 lamellae: model-dependent, size not determined by the spectrum alone |
+
+These results refer to one spectrophotometer, POPC-cholesterol-PEG liposomes and one latex lot. For another instrument or composition the simulator should be checked on samples of known size.
+
+## References
+
+- C. F. Bohren, D. R. Huffman, Absorption and Scattering of Light by Small Particles, Wiley, 1983.
+- N. G. Khlebtsov, L. A. Kovler, S. V. Zagirova, B. N. Khlebtsov, V. A. Bogatyrev, Spectroturbidimetry of liposome suspensions, Colloid Journal 63 (2001) 491-498.
+- D. H. Melik, H. S. Fogler, Turbidimetric determination of particle size distributions of colloidal systems, J. Colloid Interface Sci. 92 (1983) 161.
 
 # save | Saving, exporting and figures
 
@@ -781,7 +956,8 @@ The source code and the instructions for reporting a file that does not load are
 """.replace("{SCATTER_FORM}", SCATTER_FORM).replace("{VERSION}", __version__)
 
 HELP_TOOL_SECTIONS = ("average", "subtraction", "scattering", "normalize", "baseline", "adaptive", "linear", "smooth",
-                      "derivative", "shift", "deconvolution", "trim", "simulator")
+                      "derivative", "shift", "deconvolution", "trim", "simulator",
+                      "simfields", "simmodel", "simresults")
 
 _HELP_INLINE = re.compile(r"(\*\*.+?\*\*|`.+?`|\[[^\]]+\]\(#[\w-]+\))")
 
@@ -837,7 +1013,7 @@ class HelpWindow(tk.Toplevel):
     def __init__(self, master, text=HELP_TEXT):
         super().__init__(master)
         self.title(f"LabSpectrumManager {__version__} - Program guide")
-        self.geometry("1020x720")
+        self.geometry("1100x720")
         self.sections = []                       # anchors, in the order of the contents list
         self.history = []                        # scroll positions for Back
         bar = tk.Frame(self)
@@ -854,7 +1030,7 @@ class HelpWindow(tk.Toplevel):
 
         paned = tk.PanedWindow(self, orient=tk.HORIZONTAL, sashwidth=4)
         paned.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
-        self.contents = tk.Listbox(paned, width=26, activestyle="none", exportselection=False, font=("Segoe UI", 10),
+        self.contents = tk.Listbox(paned, width=38, activestyle="none", exportselection=False, font=("Segoe UI", 10),
                                    borderwidth=0, highlightthickness=0, background="#f0f4f7")
         paned.add(self.contents)
         right = tk.Frame(paned)

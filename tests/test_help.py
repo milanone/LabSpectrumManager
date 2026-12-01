@@ -68,6 +68,30 @@ class TestWindow(unittest.TestCase):
         for label in entries + main:
             self.assertIn(label, lsm.HELP_TEXT, label)
 
+    def test_every_simulator_field_and_button_is_explained(self):
+        wl = lsm.np.arange(400, 700)
+        self.app.spectra["s"] = {"df": lsm.pd.DataFrame({"s": (wl / 500.0) ** -3 * 0.2}, index=wl),
+                                 "info": {"Sample": "s", "Type": "UV-Vis"}}
+        self.app.aggiorna_vista()
+        try:
+            import scipy.special  # noqa: F401
+        except ImportError:
+            self.skipTest("scipy not installed")
+        self.app.open_simulator()
+        win = [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)][-1]
+        self.addCleanup(win.destroy)
+
+        def texts(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, (tk.Button, tk.Label)) and child.master.winfo_class() == "Frame":
+                    yield child.cget("text")
+                yield from texts(child)
+
+        names = [t for t in texts(win.winfo_children()[0]) if t]
+        self.assertGreaterEqual(len(names), 28)
+        for name in names:
+            self.assertIn(name, lsm.HELP_TEXT, name)
+
     def test_menu_opens_one_window_with_contents_links_back_and_search(self):
         self.app.help_menu.invoke("Program guide")
         win = self.app._help_win

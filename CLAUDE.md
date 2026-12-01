@@ -159,6 +159,10 @@ Loaded spectra are stored in `self.spectra` (dict):
   downloads only the `.pyw`. It is a user manual (impersonal, no development notes) and describes the behaviour of the
   code: **change it together with any change of behaviour** (and the README). Known behaviours it warns about:
   the binary readers overwrite a spectrum with the same file name; `esporta_csv()` rounds to 4 decimals. `HELP_TOOL_SECTIONS` are indented in the contents. `tests/test_help.py`
+  The simulator has four sections of its own (`simulator`, `simfields`, `simmodel`, `simresults`); their numbers come
+  from the code and `report/size_from_turbidity_report.md`. Open bug, documented in a note there: 
+  `solid_sphere_amplitude()` passes shell = median radius to `vesicle_population()`, so spheres larger than the
+  median get a water core (-0.4 % at sigma 0.1, -4 % at 0.2, -13 % at 0.3 for 130 nm); remove the note with the fix
 - Releases: `__version__` and the tag `vX.Y.Z` together, then `gh release create`. 1.1.0 (2026-12-01): Linear
   Baseline, one panel at a time, Scaled Subtraction fix, program guide
 - `_refuse_if_panel_open(title)` — first statement of every panel opener (`apri_*`, `open_linear_baseline`): only one
