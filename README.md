@@ -18,6 +18,7 @@ averaging, smoothing (boxcar or Savitzky-Golay) and multi-peak deconvolution
 | `.spc` | Fluorescence (Shimadzu RF-5301) or UV-Vis (Shimadzu UV-1900 / UVProbe) | native parsers; the container type is detected from the file signature. UV-1900 verified on one absorbance file |
 | `.vspd` | UV-Vis (Shimadzu UV-1900, LabSolutions UV-Vis) | native parser (same OLE2 container and X/Y streams as the UV-1900 `.spc`). Verified on one absorbance scan (200-600 nm, 1 nm step); the measuring mode is assumed to be absorbance, other modes are untested. If a file does not load, send the first bytes of it |
 | `.csv` | UV-Vis or FTIR | type auto-detected from the X-axis values |
+| `.txt` | any (type from the header of X) | text table: X in the first column, one spectrum per further column; tabs, semicolons, commas or spaces; optional header line and comment lines. Covers the PhotochemCAD spectra (`Wavelength (nm)`, tab, name; values normalised to 1, loaded as they are). Verified on one PhotochemCAD file (beta-carotene in acetone, 325-700 nm, 751 points) |
 | `.csv` | UV-Vis (BMG plate reader) | absorbance spectra per well; detected from the header — see [BMG plate-reader CSV](#bmg-plate-reader-csv) |
 
 Support for other instrument/vendor-specific formats can be added on request — open an issue with

@@ -19,7 +19,7 @@ except ImportError:
     HAS_DND = False
 
 # ---- Version and update check (Help > Check for updates...) -----------------------------------------------------------
-__version__ = "1.1.2"
+__version__ = "1.1.3"
 GITHUB_REPO = "milanone/LabSpectrumManager"
 PROGRAM_FILE = "LabSpectrumManager.pyw"
 
@@ -558,7 +558,7 @@ LabSpectrumManager loads, overlays and processes UV-Vis, FTIR, fluorescence and 
 
 # open | Opening spectra
 
-Files are opened with `File > Open Files (.dsp, .dsw, .sp, .spc, .vspd, .csv)`, by dragging them onto the window (this needs the package `tkinterdnd2`), or by giving them on the command line.
+Files are opened with `File > Open Files (.dsp, .dsw, .sp, .spc, .vspd, .csv, .txt)`, by dragging them onto the window (this needs the package `tkinterdnd2`), or by giving them on the command line.
 
 | Extension | Content | Notes |
 | `.dsp` | UV-Vis | binary file |
@@ -568,12 +568,17 @@ Files are opened with `File > Open Files (.dsp, .dsw, .sp, .spc, .vspd, .csv)`, 
 | `.spc` | UV-Vis, Shimadzu UV-1900 (UVProbe) | read as absorbance |
 | `.vspd` | UV-Vis, Shimadzu LabSolutions UV-Vis | read as absorbance |
 | `.csv` | UV-Vis or FTIR | see below |
+| `.txt` | any, from the header | text table of numbers, see below |
 
 > For `.dsp`, `.dsw`, `.sp`, `.spc` and `.vspd` files the spectrum takes the name of the file: opening a second file with the same name replaces the first spectrum.
 
 ## CSV files
 
 In a plain CSV file (comma separated) the first column is X and every other column is a spectrum. The file is taken as FTIR when the largest X value is above 2000, otherwise as UV-Vis. CSV exports of the Cary software, with one pair of columns for each spectrum, are recognised too. A Cary "Scan Analysis Report" holds only parameters and contains no spectrum to load. Values read from CSV files are rounded to 4 significant digits.
+
+## Text tables (.txt)
+
+A text file with X in the first column and one spectrum for each further column, such as the spectra of PhotochemCAD (`Wavelength (nm)`, tab, name of the spectrum) or a table saved from a spreadsheet. Columns may be separated by tabs, semicolons (with decimal comma), commas or spaces. Lines before the numbers are comments and the last of them is the header: its first cell describes X, the others name the spectra (a spectrum without a name takes the name of the file). The type follows from the header of X: nm gives UV-Vis, cm-1 or wavenumber gives FTIR, Raman or fluorescence words give those types; without a clue, an X above 2000 is taken as FTIR. Values are rounded to 4 significant digits, as for CSV files. Spectra normalised to a maximum of 1, as those of PhotochemCAD, are loaded as they are.
 
 ## BMG plate-reader CSV
 
@@ -1285,7 +1290,7 @@ class LabSpectrumManager:
         # --- MENU ---
         self.menu_bar = tk.Menu(root)
         self.file_menu = tk.Menu(self.menu_bar, tearoff=0)
-        self.file_menu.add_command(label="Open Files (.dsp, .dsw, .sp, .spc, .vspd, .csv)", command=self.carica_da_dialog)
+        self.file_menu.add_command(label="Open Files (.dsp, .dsw, .sp, .spc, .vspd, .csv, .txt)", command=self.carica_da_dialog)
         self.file_menu.add_separator()
         self.file_menu.add_command(label="Open Session...", command=self.apri_sessione)
         self.file_menu.add_command(label="Save Session...", command=self.salva_sessione)
@@ -4665,7 +4670,7 @@ class LabSpectrumManager:
 
     def carica_da_dialog(self):
         paths = filedialog.askopenfilenames(initialdir=self.current_dir,
-                                            filetypes=[("Spectra Files", "*.dsp *.dsw *.sp *.csv *.spc *.SPC *.vspd"), ("All Files", "*.*")])
+                                            filetypes=[("Spectra Files", "*.dsp *.dsw *.sp *.csv *.spc *.SPC *.vspd *.txt"), ("All Files", "*.*")])
         if paths:
             for p in paths: self.processa_file(p)
             self.current_dir = os.path.dirname(paths[-1])
@@ -4811,6 +4816,8 @@ class LabSpectrumManager:
                 self.leggi_spc(path)
             elif ext == '.vspd':
                 self.leggi_vspd(path)
+            elif ext == '.txt':
+                self.leggi_txt(path)
         except Exception as e:
             traceback.print_exc()
             messagebox.showerror("Error", f"Could not read {os.path.basename(path)}: {e}")
@@ -5187,6 +5194,90 @@ class LabSpectrumManager:
                 'df': serie,
                 'info': {'Sample': final_label, 'Date': 'N/A', 'Type': tipo}
             }
+
+    def leggi_txt(self, path):
+        """Text table of numbers: X in the first column and one spectrum per further column, separated by tabs,
+        semicolons (decimal comma accepted), commas or spaces; an optional header line names the columns. This is the
+        form of the PhotochemCAD spectra ('Wavelength (nm)<TAB>Beta-carotene (acetone)', values normalised to 1) and of a
+        table copied from a spreadsheet. Lines before the data that are not numbers are comments; the last of them is
+        the header. The type comes from the header of X (nm, cm-1, Raman, fluorescence), else from the size of X as for
+        the CSV files."""
+        try:
+            with open(path, 'r', encoding='utf-8-sig') as f:
+                lines = [ln.strip() for ln in f.read().splitlines()]
+        except UnicodeDecodeError:
+            with open(path, 'r', encoding='latin-1') as f:
+                lines = [ln.strip() for ln in f.read().splitlines()]
+        lines = [ln for ln in lines if ln]
+
+        def split(line, sep, dec_comma):
+            parts = [p.strip() for p in (line.split(sep) if sep else line.split())]
+            if sep in (',', ';', '\t') and parts and parts[-1] == '':
+                parts.pop()                                    # a trailing separator
+            try:
+                return [float(p.replace(',', '.') if dec_comma else p) for p in parts]
+            except ValueError:
+                return None
+
+        # separator: tab, then semicolon (decimal comma), then comma if it splits the first numeric line into numbers,
+        # else white space
+        probe = ' '.join(lines[:50])
+        if '\t' in probe:
+            sep, dec_comma = '\t', False
+        elif ';' in probe:
+            sep, dec_comma = ';', True
+        elif any((split(ln, ',', False) or [0])[1:] for ln in lines[:50]):
+            sep, dec_comma = ',', False
+        else:
+            sep, dec_comma = None, False
+        rows, header = [], None
+        for ln in lines:
+            vals = split(ln, sep, dec_comma)
+            if vals is not None and len(vals) >= 2:
+                if rows and len(vals) != len(rows[0]):
+                    continue                                   # a row of another width (a footer) is not data
+                rows.append(vals)
+            elif not rows:
+                header = ln                                    # text before the data: the last line is the header
+        if len(rows) < 2:
+            raise ValueError("no two columns of numbers (X and Y) found in the file")
+        data = np.array(rows, dtype=float)
+        x = data[:, 0]
+        names = [c.strip() for c in (header.split(sep) if sep else header.split('\t'))] if header else []
+        if sep is None and header and len(names) < data.shape[1]:
+            names = [header]                                   # a header with spaces inside its names: keep it whole
+        x_label = names[0] if names else ''
+        filename_base = os.path.splitext(os.path.basename(path))[0]
+
+        h = ' '.join(names).lower()
+        if 'raman' in h:
+            tipo = 'Raman'
+        elif any(w in h for w in ('fluoresc', 'emission', 'excitation')):
+            tipo = 'Fluorescence'
+        elif 'wavenumber' in h or 'cm-1' in h or 'cm⁻¹' in h or 'cm^-1' in h or '1/cm' in h:
+            tipo = 'FTIR'
+        elif 'wavelength' in h or re.search(r'\bnm\b', h):
+            tipo = 'UV-Vis'
+        else:
+            tipo = 'FTIR' if np.nanmax(x) > 2000 else 'UV-Vis'
+
+        for j in range(1, data.shape[1]):
+            col = names[j] if j < len(names) and names[j] else ''
+            if not col or self._UNIT_RE.match(col):
+                label = filename_base if data.shape[1] == 2 else f"{filename_base}_{j}"
+            else:
+                label = col
+            final_label = label
+            counter = 2
+            while final_label in self.spectra:
+                final_label = f"{label}_{counter}"
+                counter += 1
+            serie = pd.DataFrame({final_label: data[:, j]}, index=x).dropna()
+            serie[final_label] = self._round_sig(serie[final_label].to_numpy())
+            info = {'Sample': final_label, 'File': os.path.basename(path), 'Date': 'N/A', 'Type': tipo}
+            if x_label:
+                info['X Axis'] = x_label
+            self.spectra[final_label] = {'df': serie, 'info': info}
 
     def _leggi_csv_cary(self, path):
         with open(path, 'r', encoding='latin-1') as f:
