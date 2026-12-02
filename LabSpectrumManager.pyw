@@ -5736,7 +5736,17 @@ class LabSpectrumManager:
         menu.add_command(label="Select All   (Ctrl+A)", command=self._seleziona_tutto_tabella)
         menu.tk_popup(event.x_root, event.y_root)
 
-    def aggiorna_vista(self):
+    def aggiorna_vista(self, keep_zoom=False):
+        # keep_zoom (nascondi/mostra): se l'utente ha zoomato/pannato con la toolbar
+        # (lo stack di navigazione non è vuoto) si riapplicano gli stessi limiti dopo
+        # il ridisegno, invece di tornare alla vista completa.
+        saved_view = None
+        if keep_zoom and self.spectra:
+            try:
+                if self.toolbar._nav_stack() is not None:
+                    saved_view = (self.ax.get_xlim(), self.ax.get_ylim())
+            except Exception:
+                saved_view = None
         self.file_listbox.delete(0, tk.END)
         self.data_table.delete(*self.data_table.get_children())
         self.param_box.delete(1.0, tk.END)
@@ -5811,6 +5821,9 @@ class LabSpectrumManager:
             self.ax.legend(fontsize='8', loc='best')
         self.ax.grid(True, linestyle=':', alpha=0.6)
         self._evidenzia_selezionati()   # selection_set() non genera <<ListboxSelect>>
+        if saved_view is not None:
+            self.ax.set_xlim(saved_view[0])
+            self.ax.set_ylim(saved_view[1])
         self.canvas.draw()
 
         # Metadata panel — display generico di tutte le chiavi info
@@ -6148,7 +6161,7 @@ class LabSpectrumManager:
             return
         for i in sel:
             self._hidden_spectra.add(self.file_listbox.get(i))
-        self.aggiorna_vista()
+        self.aggiorna_vista(keep_zoom=True)
 
     def show_selected(self):
         sel = self.file_listbox.curselection()
@@ -6156,7 +6169,7 @@ class LabSpectrumManager:
             return
         for i in sel:
             self._hidden_spectra.discard(self.file_listbox.get(i))
-        self.aggiorna_vista()
+        self.aggiorna_vista(keep_zoom=True)
 
     def esporta_csv(self):
         if not self.spectra: return

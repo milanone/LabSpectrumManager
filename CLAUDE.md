@@ -174,7 +174,10 @@ Loaded spectra are stored in `self.spectra` (dict):
   window and is not affected
 - `hide_selected()` / `show_selected()` (and the listbox's right-click Hide/Show) — exclude a
   spectrum from the graph and cursor readout without removing it; still listed (greyed out) and
-  still present in the data table and metadata panel
+  still present in the data table and metadata panel. Both call `aggiorna_vista(keep_zoom=True)`: if the toolbar's
+  navigation stack is not empty (the user zoomed/panned) the X/Y limits are saved before `ax.clear()` and restored
+  before the redraw; other callers still get the full view. Home returns to the view stored before the hide/show.
+  `tests/test_keep_zoom.py` (real toolbar zoom via synthetic mouse events)
 - `apri_deconvoluzione()` — the fit-restriction window (`self._dc_range`, two draggable vertical
   lines) has entry boxes like Trim's, same real-data-point snapping. Left-click both adds a peak
   and starts a line drag if near a line; `_dc_drag_stop()` only counts it as a drag (and skips
