@@ -532,6 +532,504 @@ def linear_equation(slope, intercept):
     return f"baseline = {slope:.6g}·X {sign} {abs(intercept):.6g}"
 
 
+# --- CSV with metadata, in the layout of the Cary exports ---------------------------------------------------
+# Names row ("a,,b,,"), header row ("Wavelength (nm),Abs,..."), one X,Y pair of columns per spectrum, an empty
+# line, then one block of metadata per spectrum that starts with the name written twice.
+
+CARY_RECORD = 'Cary Record'          # info key: the acquisition block of a Cary file, kept line by line
+CSV_SECTION = 'Lab Spectrum Manager :'
+CSV_STATE = 'LSM state: '            # one JSON line per block: what is needed to load the entry back as it was
+
+
+def time_header(text):
+    """'Time (unit)' if the header of an X column names a time axis, else None."""
+    found = re.match(r'\s*(?:time|tempo)\s*[(\[]\s*(min|sec|s|h)\s*[)\]]', str(text or ''), re.IGNORECASE)
+    return f"Time ({found.group(1).lower()})" if found else None
+
+
+def is_pair_header(line):
+    """True for the header row of a table with one pair of columns (X, Y) per spectrum."""
+    sep = ';' if ';' in line else ','
+    cells = [c.strip() for c in line.split(sep)]
+    while cells and not cells[-1]:
+        cells.pop()
+    if len(cells) < 2 or len(cells) % 2:
+        return False
+    return all(re.match(r'(wavelength|wavenumber|raman shift)\b', c, re.IGNORECASE) or time_header(c)
+               for c in cells[::2])
+
+
+def parse_cary_record(record):
+    """Metadata of the acquisition block of a Cary export (the lines that follow the name of the spectrum)."""
+    meta, log, in_log = {}, [], False
+    labels = (('Collection Time', 'Date'), ('Operator Name', 'Operator'),
+              ('Scan Software Version', 'Software Version'), ('Method Name', 'Method'),
+              ('Date/Time stamp', 'Method Date'))
+    for line in record:
+        text = line.strip()
+        if not text:
+            continue
+        found = next(((key, text[len(start):]) for start, key in labels if text.startswith(start)), None)
+        if found:
+            value = found[1].strip().lstrip(':').strip()
+            if value:
+                meta[found[0]] = value
+            continue
+        tag = re.match(r'<(.+?)>\s*[,;]\s*(.*)$', text)
+        if tag:
+            if tag.group(2).strip():
+                meta.setdefault(tag.group(1), tag.group(2).strip())
+            in_log = False
+            continue
+        if text.startswith('Method Log'):
+            in_log = True
+            continue
+        if in_log:
+            if not text.startswith(('Method Modifications', 'End Method Modifications')):
+                log.append(text)
+            continue
+        pair = re.match(r'(\S.*?)\s{2,}(\S.*)$', text)
+        if pair:
+            meta.setdefault(pair.group(1), pair.group(2).strip())
+    if log:
+        meta['Method Log'] = '; '.join(log)
+    return meta
+
+
+def split_metadata_blocks(lines, names, sep):
+    """The metadata block of each spectrum (its lines after the two that carry the name), or None.
+
+    lines: what follows the data. With a single spectrum a tail in another form is taken whole."""
+    starts, pos = [], 0
+    for name in names:
+        found = next((i for i in range(pos, len(lines) - 1)
+                      if lines[i].strip().rstrip(sep) == name and lines[i + 1].strip() == name), None)
+        starts.append(found)
+        if found is not None:
+            pos = found + 2
+    blocks = []
+    for k, start in enumerate(starts):
+        if start is None:
+            blocks.append(None)
+            continue
+        end = next((n for n in starts[k + 1:] if n is not None), len(lines))
+        block = lines[start + 2:end]
+        while block and not block[-1].strip():
+            block.pop()
+        blocks.append(block)
+    if len(names) == 1 and blocks == [None]:
+        tail = [ln for ln in lines if ln.strip()]
+        blocks = [tail or None]
+    return blocks
+
+
+def csv_axis_headers(info):
+    kind = info.get('Type')
+    if kind == 'Kinetics':
+        x = info.get('X Axis') or 'Time (min)'
+    elif kind == 'Raman':
+        x = 'Raman shift (cm-1)'
+    elif kind == 'FTIR':
+        x = 'Wavenumber (cm-1)'
+    else:
+        x = 'Wavelength (nm)'
+    y = info.get('Y Axis') or ('Abs' if kind in ('UV-Vis', 'Kinetics', None) else 'Y')
+    return x, str(y).replace(',', ' ').replace(';', ' ')
+
+
+def write_spectra_csv(path, spectra):
+    """Writes all the entries of `spectra` (name -> {'df', 'info', ...}) with data at full precision and, after
+    the data, every metadata. The file is UTF-8 with a byte order mark and has CR LF line ends."""
+    names = list(spectra)
+    columns = []
+    for name in names:
+        series = spectra[name]['df'].iloc[:, 0].dropna()
+        columns.append([(f"{float(x):.10g}", f"{float(y):.12g}")
+                        for x, y in zip(series.index, series.to_numpy())])
+    lines = [''.join(f"{name},," for name in names),
+             ''.join(f"{x},{y}," for x, y in (csv_axis_headers(spectra[n]['info']) for n in names))]
+    for row in range(max((len(c) for c in columns), default=0)):
+        lines.append(''.join(f"{c[row][0]},{c[row][1]}," if row < len(c) else ",," for c in columns))
+    lines.append('')
+
+    def one_line(value):
+        return ' '.join(str(value).split('\n'))
+
+    for name in names:
+        entry = spectra[name]
+        info = entry['info']
+        record = info.get(CARY_RECORD) or []
+        recorded = parse_cary_record(record)
+        lines += [f"{name},", name]
+        lines += record
+        lines.append(CSV_SECTION)
+        lines += [f"{key:<33} {one_line(value)}" for key, value in info.items()
+                  if key != CARY_RECORD and recorded.get(key) != value]
+        if 'fit' in entry:
+            lines += ['Fit Report :', f"Fitted on: {entry['fit']['source']}"]
+            lines += [ln for ln in entry['fit']['report'].split('\n') if ln.strip()]
+        state = {'name': name, 'info': {k: v for k, v in info.items() if k != CARY_RECORD}}
+        state.update({k: entry[k] for k in ('fit', 'residual_of') if k in entry})
+        lines += [CSV_STATE + json.dumps(state, ensure_ascii=False, default=str), '']
+    with open(path, 'w', encoding='utf-8-sig', newline='') as f:
+        f.write('\r\n'.join(lines) + '\r\n')
+
+
+def despike(x, y, window=11, threshold=5.0, lo=None, hi=None, whole_range=False, remove=False):
+    """Removes spikes (or a whole disturbed interval) between lo and hi.
+
+    Spikes are found with a Hampel filter: a point is flagged when it is farther from the running median of
+    `window` points than `threshold` times the local noise (1.4826 x median absolute deviation, but never below
+    the noise of the whole trace estimated from the point-to-point differences, so that quantised flat stretches
+    do not flag everything). With whole_range every point of the interval is flagged. Flagged points are replaced
+    by linear interpolation between the good ones, or dropped with remove=True.
+    Returns (x_new, y_new, flagged mask of the input)."""
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    inside = np.ones(len(x), dtype=bool)
+    if lo is not None:
+        inside &= x >= lo
+    if hi is not None:
+        inside &= x <= hi
+    if whole_range:
+        flagged = inside.copy()
+    else:
+        window = max(3, int(window) | 1)
+        window = min(window, len(y) if len(y) % 2 else len(y) - 1)
+        if window < 3:
+            return x.copy(), y.copy(), np.zeros(len(y), dtype=bool)
+        half = window // 2
+        padded = np.pad(y, half, mode='reflect', reflect_type='odd')
+        views = np.lib.stride_tricks.sliding_window_view(padded, window)
+        median = np.median(views, axis=1)
+        mad = np.median(np.abs(views - median[:, None]), axis=1)
+        floor = 1.4826 * float(np.median(np.abs(np.diff(y)))) / np.sqrt(2.0)
+        if floor == 0:
+            steps = np.abs(np.diff(y))
+            floor = float(steps[steps > 0].min()) if np.any(steps > 0) else 0.0
+        flagged = inside & (np.abs(y - median) > threshold * np.maximum(1.4826 * mad, floor))
+    good = ~flagged
+    if good.sum() < 2:
+        raise ValueError("fewer than 2 points would be left")
+    if remove:
+        return x[good], y[good], flagged
+    order = np.argsort(x[good])
+    y_new = y.copy()
+    y_new[flagged] = np.interp(x[flagged], x[good][order], y[good][order])
+    return x.copy(), y_new, flagged
+
+
+# Fit models. Each is linear in its amplitudes for given non-linear parameters, so only the latter are searched
+# (a grid for the starting point, then least squares): no starting values have to be typed.
+# 'basis' gives the columns of the design matrix; 'x0' says that x is counted from the start of the fit range.
+def _exp(t, tau):
+    return np.exp(-t / tau)
+
+
+FIT_MODELS = {
+    'Linear': dict(
+        formula="y = a + b·x", linear=('a', 'b'), nonlinear=(),
+        basis=lambda x, p: [np.ones_like(x), x]),
+    'Polynomial, 2nd degree': dict(
+        formula="y = a + b·x + c·x²", linear=('a', 'b', 'c'), nonlinear=(),
+        basis=lambda x, p: [np.ones_like(x), x, x ** 2]),
+    'Polynomial, 3rd degree': dict(
+        formula="y = a + b·x + c·x² + d·x³", linear=('a', 'b', 'c', 'd'), nonlinear=(),
+        basis=lambda x, p: [np.ones_like(x), x, x ** 2, x ** 3]),
+    'Exponential': dict(
+        formula="y = y0 + A·exp(-t/tau)", linear=('y0', 'A'), nonlinear=('tau',), x0=True,
+        basis=lambda t, p: [np.ones_like(t), _exp(t, p[0])]),
+    'Exponential + linear drift': dict(
+        formula="y = y0 + A·exp(-t/tau) + m·t", linear=('y0', 'A', 'm'), nonlinear=('tau',), x0=True,
+        basis=lambda t, p: [np.ones_like(t), _exp(t, p[0]), t]),
+    'Double exponential': dict(
+        formula="y = y0 + A1·exp(-t/tau1) + A2·exp(-t/tau2)", linear=('y0', 'A1', 'A2'),
+        nonlinear=('tau1', 'tau2'), x0=True,
+        basis=lambda t, p: [np.ones_like(t), _exp(t, p[0]), _exp(t, p[1])]),
+    'Stretched exponential': dict(
+        formula="y = y0 + A·exp(-(t/tau)^beta)", linear=('y0', 'A'), nonlinear=('tau', 'beta'), x0=True,
+        basis=lambda t, p: [np.ones_like(t), np.exp(-(t / p[0]) ** p[1])]),
+    'Second order': dict(
+        formula="y = y0 + A/(1 + t/tau)", linear=('y0', 'A'), nonlinear=('tau',), x0=True,
+        basis=lambda t, p: [np.ones_like(t), 1.0 / (1.0 + t / p[0])]),
+    'Power law': dict(
+        formula="y = a·x^b   (x > 0)", linear=('a',), nonlinear=('b',),
+        basis=lambda x, p: [x ** p[0]]),
+    'Gaussian + offset': dict(
+        formula="y = y0 + A·exp(-(x-xc)²/(2·w²))", linear=('y0', 'A'), nonlinear=('xc', 'w'),
+        basis=lambda x, p: [np.ones_like(x), np.exp(-0.5 * ((x - p[0]) / p[1]) ** 2)]),
+    'Lorentzian + offset': dict(
+        formula="y = y0 + A/(1 + ((x-xc)/w)²)   (w = half width)", linear=('y0', 'A'), nonlinear=('xc', 'w'),
+        basis=lambda x, p: [np.ones_like(x), 1.0 / (1.0 + ((x - p[0]) / p[1]) ** 2)]),
+    'Sigmoid (logistic)': dict(
+        formula="y = y0 + A/(1 + exp(-(x-xc)/w))", linear=('y0', 'A'), nonlinear=('xc', 'w'),
+        basis=lambda x, p: [np.ones_like(x), 0.5 * (1.0 + np.tanh(0.5 * (x - p[0]) / p[1]))]),
+}
+
+
+def _fit_search_space(name, x):
+    """(grids, lower bounds, upper bounds) of the non-linear parameters for the data x."""
+    lo, hi = float(x.min()), float(x.max())
+    span = hi - lo
+    step = span / max(len(x) - 1, 1)
+    taus = np.geomspace(max(step, span / 1000), span * 10, 40)
+    tau = (taus, step / 2, span * 100)
+    centre = (np.linspace(lo, hi, 41), lo - span, hi + span)
+    width = (np.geomspace(max(step, span / 500), span, 25), step / 4, span * 5)
+    spaces = {
+        'tau': tau, 'tau1': tau, 'tau2': tau, 'xc': centre, 'w': width,
+        'beta': (np.linspace(0.2, 3.0, 15), 0.05, 5.0),
+        'b': (np.linspace(-6.0, 6.0, 49), -30.0, 30.0),
+    }
+    chosen = [spaces[p] for p in FIT_MODELS[name]['nonlinear']]
+    return [c[0] for c in chosen], [c[1] for c in chosen], [c[2] for c in chosen]
+
+
+def fit_model(name, x, y):
+    """Least-squares fit of FIT_MODELS[name]. Returns a dict with 'params' (list of (name, value, standard error)),
+    'curve' (a function of x), 'r2', 'rms', 'n', 'x0' (origin of t, or None) and 'at_limit' (names of non-linear
+    parameters stopped by their bounds). The non-linear models need scipy."""
+    model = FIT_MODELS[name]
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    keep = np.isfinite(x) & np.isfinite(y)
+    x, y = x[keep], y[keep]
+    names = model['linear'] + model['nonlinear']
+    if len(x) <= len(names):
+        raise ValueError(f"at least {len(names) + 1} points are needed in the fit range")
+    if name == 'Power law' and x.min() <= 0:
+        raise ValueError("the power law needs X > 0 over the whole fit range")
+    x0 = float(x.min()) if model.get('x0') else None
+    u = x - x0 if x0 is not None else x
+
+    def solve(p, at, values):
+        with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+            basis = np.column_stack(model['basis'](at, p))
+        if not np.all(np.isfinite(basis)):
+            return None
+        scale = np.linalg.norm(basis, axis=0)
+        scale[scale == 0] = 1.0
+        coef = np.linalg.lstsq(basis / scale, values, rcond=None)[0] / scale
+        return coef, basis @ coef - values
+
+    p = []
+    at_limit = []
+    if model['nonlinear']:
+        from scipy.optimize import least_squares
+        grids, lower, upper = _fit_search_space(name, u)
+        sample = np.unique(np.linspace(0, len(u) - 1, min(len(u), 600)).astype(int))
+        best = None
+        for index in np.ndindex(*[len(g) for g in grids]):
+            trial = [float(g[i]) for g, i in zip(grids, index)]
+            if name == 'Double exponential' and trial[0] >= trial[1]:
+                continue
+            solved = solve(trial, u[sample], y[sample])
+            if solved is None:
+                continue
+            cost = float(np.sum(solved[1] ** 2))
+            if best is None or cost < best[0]:
+                best = (cost, trial)
+        if best is None:
+            raise ValueError("no starting point found for this model")
+
+        def residual(q):
+            solved = solve(q, u, y)
+            return solved[1] if solved is not None else np.full(len(u), 1e30)
+
+        found = least_squares(residual, best[1], bounds=(lower, upper), x_scale=np.maximum(np.abs(best[1]), 1e-6),
+                              ftol=1e-12, xtol=1e-12, gtol=1e-12, max_nfev=400)
+        p = [float(v) for v in found.x]
+        if name == 'Double exponential':
+            p.sort()
+        for pname, value, a, b in zip(model['nonlinear'], p, lower, upper):
+            if value <= a + 1e-6 * abs(a) or value >= b - 1e-6 * abs(b):
+                at_limit.append(pname)
+    coef, res = solve(p, u, y)
+    full = np.array(list(coef) + p, dtype=float)
+    k = len(coef)
+
+    def evaluate(theta, at):
+        return np.column_stack(model['basis'](at, theta[k:])) @ theta[:k]
+
+    # standard errors from the Jacobian of the whole model at the solution (columns normalised: amplitudes and
+    # time constants differ by orders of magnitude)
+    jac = np.empty((len(u), len(full)))
+    jac[:, :k] = np.column_stack(model['basis'](u, p))
+    for j in range(k, len(full)):
+        h = 1e-6 * max(abs(full[j]), 1e-3)
+        up, down = full.copy(), full.copy()
+        up[j] += h
+        down[j] -= h
+        jac[:, j] = (evaluate(up, u) - evaluate(down, u)) / (2 * h)
+    scale = np.linalg.norm(jac, axis=0)
+    scale[scale == 0] = 1.0
+    variance = float(res @ res) / (len(u) - len(full))
+    cov = np.linalg.pinv((jac / scale).T @ (jac / scale)) / np.outer(scale, scale) * variance
+    errors = np.sqrt(np.clip(np.diag(cov), 0, None))
+    total = float(np.sum((y - y.mean()) ** 2))
+
+    def curve(at):
+        at = np.asarray(at, dtype=float)
+        return evaluate(full, at - x0 if x0 is not None else at)
+
+    return {'model': name, 'formula': model['formula'], 'x0': x0, 'n': len(u), 'curve': curve, 'at_limit': at_limit,
+            'params': [(pname, float(v), float(e)) for pname, v, e in zip(names, full, errors)],
+            'r2': 1.0 - float(res @ res) / total if total > 0 else float('nan'),
+            'rms': float(np.sqrt(np.mean(res ** 2)))}
+
+
+def fit_report(result, lo, hi):
+    """The result of fit_model() as text."""
+    lines = [f"Model: {result['model']}", result['formula'], f"Range: {lo:.6g} to {hi:.6g}  ({result['n']} points)"]
+    if result['x0'] is not None:
+        lines.append(f"t = X - {result['x0']:.6g}")
+    for name, value, error in result['params']:
+        lines.append(f"{name:<5} = {value:.6g} ± {error:.2g}")
+    for name, value, error in result['params']:
+        if name.startswith('tau') and result['model'] in ('Exponential', 'Exponential + linear drift',
+                                                         'Double exponential'):
+            number = name[3:]
+            lines.append(f"k{number:<4} = {1 / value:.6g} ± {error / value ** 2:.2g}")
+            lines.append(f"t1/2{f' ({number})' if number else ''} = {value * np.log(2):.6g}")
+    lines.append(f"R² = {result['r2']:.6f}   rms = {result['rms']:.4g}")
+    if result['at_limit']:
+        lines.append(f"Warning: {', '.join(result['at_limit'])} at the search limit; not determined by these data.")
+    return '\n'.join(lines)
+
+
+class RangeCursors:
+    """From/To boxes and two draggable vertical lines selecting an interval of a trace. Limits fall on real data
+    points. on_change(final) is called while dragging (final False) and when a limit is settled (final True).
+    The lines can be dragged while the zoom or pan tool of the toolbar is active: a press on a line takes the mouse
+    from the tool, a press anywhere else zooms or pans as usual."""
+
+    def __init__(self, app, frame, on_change, bg='#f0f4f7'):
+        self.app, self.on_change = app, on_change
+        row = tk.Frame(frame, bg=bg)
+        row.pack(padx=10, pady=(4, 0))
+        self.entries = []
+        for text in ('From', 'To'):
+            tk.Label(row, text=text, bg=bg, font=('Consolas', 9)).pack(side=tk.LEFT)
+            entry = tk.Entry(row, width=10, font=('Consolas', 9), justify='center')
+            entry.pack(side=tk.LEFT, padx=(4, 12))
+            entry.bind('<Return>', self.commit)
+            entry.bind('<FocusOut>', self.commit)
+            self.entries.append(entry)
+        tk.Button(frame, text="Bring cursors into view", font=('Arial', 8),
+                  command=self.into_view).pack(pady=(4, 0))
+        self.x = None
+        self.lines = []
+        self.cids = []
+        self.drag = None
+        self.shown = ['', '']
+
+    def attach(self, x):
+        self.x = np.unique(np.asarray(x, dtype=float))
+        ax, canvas = self.app.ax, self.app.canvas
+        self.lines = [ax.axvline(v, color='purple', ls='--', lw=1.5, alpha=0.8, label='_range')
+                      for v in (self.x[0], self.x[-1])]
+        self.cids = [canvas.mpl_connect('button_press_event', self.press),
+                     canvas.mpl_connect('motion_notify_event', self.move),
+                     canvas.mpl_connect('button_release_event', self.release)]
+        self.write()
+
+    def detach(self):
+        for cid in self.cids:
+            self.app.canvas.mpl_disconnect(cid)
+        self.cids, self.lines, self.x, self.drag = [], [], None, None
+
+    def limits(self):
+        a, b = (float(line.get_xdata()[0]) for line in self.lines)
+        return min(a, b), max(a, b)
+
+    def snap(self, value):
+        return float(self.x[np.argmin(np.abs(self.x - value))])
+
+    def set(self, lo, hi):
+        lo, hi = self.snap(min(lo, hi)), self.snap(max(lo, hi))
+        if lo == hi:
+            i = int(np.searchsorted(self.x, lo))
+            lo, hi = (lo, float(self.x[i + 1])) if i < len(self.x) - 1 else (float(self.x[i - 1]), hi)
+        for line, value in zip(self.lines, (lo, hi)):
+            line.set_xdata([value, value])
+        self.write()
+
+    def write(self):
+        for i, (entry, value) in enumerate(zip(self.entries, self.limits())):
+            self.shown[i] = f"{value:.6g}"
+            entry.delete(0, tk.END)
+            entry.insert(0, self.shown[i])
+
+    def commit(self, event=None):
+        if self.x is None:
+            return
+        texts = [e.get().strip() for e in self.entries]
+        if texts == self.shown:
+            return
+        try:
+            # an untouched box keeps the exact value, not its rounded display
+            values = [old if t == s else float(t) for t, s, old in zip(texts, self.shown, self.limits())]
+        except ValueError:
+            self.write()
+            return
+        self.set(*values)
+        self.on_change(True)
+
+    def into_view(self):
+        """Puts the two lines inside the visible part of the trace (10 % in from each side)."""
+        if self.x is None:
+            return
+        a, b = sorted(self.app.ax.get_xlim())
+        a, b = max(a, float(self.x[0])), min(b, float(self.x[-1]))
+        if b <= a:
+            return
+        self.set(a + 0.1 * (b - a), b - 0.1 * (b - a))
+        self.on_change(True)
+
+    def _take_mouse_from_toolbar(self):
+        """The toolbar sees the press first and has already started a zoom box or a pan: cancel it.
+        Uses private attributes of matplotlib's NavigationToolbar2 (checked with 3.11)."""
+        toolbar, canvas = self.app.toolbar, self.app.canvas
+        zoom = getattr(toolbar, '_zoom_info', None)
+        if zoom is not None:
+            canvas.mpl_disconnect(zoom.cid)
+            toolbar.remove_rubberband()
+            toolbar._zoom_info = None
+        pan = getattr(toolbar, '_pan_info', None)
+        if pan is not None:
+            canvas.mpl_disconnect(pan.cid)
+            for ax in pan.axes:
+                ax.end_pan()
+            toolbar._id_drag = canvas.mpl_connect('motion_notify_event', toolbar.mouse_move)
+            toolbar._pan_info = None
+
+    def press(self, event):
+        if event.inaxes != self.app.ax or event.button != 1:
+            return
+        distance = [abs(event.x - self.app.ax.transData.transform((line.get_xdata()[0], 0))[0])
+                    for line in self.lines]
+        nearest = int(np.argmin(distance))
+        if distance[nearest] < 8:
+            self.drag = nearest
+            self._take_mouse_from_toolbar()
+
+    def move(self, event):
+        if self.drag is None or event.inaxes != self.app.ax or event.xdata is None:
+            return
+        value = self.snap(event.xdata)
+        other = float(self.lines[1 - self.drag].get_xdata()[0])
+        if (self.drag == 0 and value >= other) or (self.drag == 1 and value <= other):
+            return
+        self.lines[self.drag].set_xdata([value, value])
+        self.write()
+        self.on_change(False)
+
+    def release(self, event):
+        if self.drag is not None:
+            self.drag = None
+            self.on_change(True)
+
+
 # ---- Help > Program guide ---------------------------------------------------------------------------------------------
 # The guide lives inside this file because an update downloads this file alone. Markup: "# anchor | Title" starts a
 # section (listed in the contents), "## Title" a subsection, "- " a list item, "> " a boxed note, "| a | b |" table rows
@@ -558,11 +1056,12 @@ LabSpectrumManager loads, overlays and processes UV-Vis, FTIR, fluorescence and 
 
 # open | Opening spectra
 
-Files are opened with `File > Open Files (.dsp, .dsw, .sp, .spc, .vspd, .csv, .txt)`, by dragging them onto the window (this needs the package `tkinterdnd2`), or by giving them on the command line.
+Files are opened with `File > Open Files (.dsp, .dsw, .dti, .sp, .spc, .vspd, .csv, .txt)`, by dragging them onto the window (this needs the package `tkinterdnd2`), or by giving them on the command line. A saved session (`.lsmsession`) can be opened in the same ways as well as with `File > Open Session...`; it replaces what is loaded.
 
 | Extension | Content | Notes |
 | `.dsp` | UV-Vis | binary file |
 | `.dsw` | UV-Vis, Varian/Agilent Cary WinUV | only the first trace of the file is read |
+| `.dti` | kinetics, Thermo GENESYS 180 | absorbance against time, see below |
 | `.sp` | FTIR, PerkinElmer | binary file |
 | `.spc` | Fluorescence, Shimadzu RF-5301 | |
 | `.spc` | UV-Vis, Shimadzu UV-1900 (UVProbe) | read as absorbance |
@@ -570,15 +1069,23 @@ Files are opened with `File > Open Files (.dsp, .dsw, .sp, .spc, .vspd, .csv, .t
 | `.csv` | UV-Vis or FTIR | see below |
 | `.txt` | any, from the header | text table of numbers, see below |
 
-> For `.dsp`, `.dsw`, `.sp`, `.spc` and `.vspd` files the spectrum takes the name of the file: opening a second file with the same name replaces the first spectrum.
+> For `.dsp`, `.dsw`, `.dti`, `.sp`, `.spc` and `.vspd` files the spectrum takes the name of the file: opening a second file with the same name replaces the first spectrum.
+
+## Kinetics (.dti)
+
+A `.dti` file of the GENESYS 180 (VISIONlite Rate) holds the absorbance at one wavelength against time. It is loaded with the type Kinetics: the X axis is the time, and the wavelength, the date, the interval and the log of the run are listed in the metadata. The file stores no time for the single points: they are the nominal times, evenly spaced from the start to the end of the run. A message in `Instrument log` saying that the interval could not be kept is a reason to check the time scale. Kinetic traces and spectra are best not loaded together, since they share the X axis. A CSV or text file whose X column is headed `Time (min)` (also sec, s, h), such as an export of kinetic traces, is loaded as kinetics; the other metadata of the original run are not in the file (save a session to keep them).
 
 ## CSV files
 
-In a plain CSV file (comma separated) the first column is X and every other column is a spectrum. The file is taken as FTIR when the largest X value is above 2000, otherwise as UV-Vis. CSV exports of the Cary software, with one pair of columns for each spectrum, are recognised too. A Cary "Scan Analysis Report" holds only parameters and contains no spectrum to load. Values read from CSV files are rounded to 4 significant digits.
+In a plain CSV file (comma separated) the first column is X and every other column is a spectrum. The file is taken as FTIR when the largest X value is above 2000, otherwise as UV-Vis.
+
+CSV exports of the Cary software, with one pair of columns for each spectrum followed by the metadata, are recognised too: the acquisition parameters, the method and its log are listed in the metadata panel and are written again by `File > Export CSV`. A Cary "Scan Analysis Report" holds only parameters and contains no spectrum to load.
+
+Values of Cary files (`.csv` exports and `.dsw`) and of the files written by this program are loaded with all their digits; values of plain CSV files are rounded to 4 significant digits.
 
 ## Text tables (.txt)
 
-A text file with X in the first column and one spectrum for each further column, such as the spectra of PhotochemCAD (`Wavelength (nm)`, tab, name of the spectrum) or a table saved from a spreadsheet. Columns may be separated by tabs, semicolons (with decimal comma), commas or spaces. Lines before the numbers are comments and the last of them is the header: its first cell describes X, the others name the spectra (a spectrum without a name takes the name of the file). The type follows from the header of X: nm gives UV-Vis, cm-1 or wavenumber gives FTIR, Raman or fluorescence words give those types; without a clue, an X above 2000 is taken as FTIR. Values are rounded to 4 significant digits, as for CSV files. Spectra normalised to a maximum of 1, as those of PhotochemCAD, are loaded as they are.
+A text file with X in the first column and one spectrum for each further column, such as the spectra of PhotochemCAD (`Wavelength (nm)`, tab, name of the spectrum) or a table saved from a spreadsheet. Columns may be separated by tabs, semicolons (with decimal comma), commas or spaces. Lines before the numbers are comments and the last of them is the header: its first cell describes X, the others name the spectra (a spectrum without a name takes the name of the file). The type follows from the header of X: nm gives UV-Vis, cm-1 or wavenumber gives FTIR, Raman or fluorescence words give those types; without a clue, an X above 2000 is taken as FTIR. Values are rounded to 4 significant digits, as for plain CSV files. Spectra normalised to a maximum of 1, as those of PhotochemCAD, are loaded as they are.
 
 ## BMG plate-reader CSV
 
@@ -640,8 +1147,47 @@ Only one tool panel can be open at a time: close it with **Apply** or **Cancel**
 | [Deconvolution](#deconvolution) | one | `<name>_fit`, `<name>_L1`, ... |
 | [Trim](#trim) | one | `<name>_trim` |
 | [Spectrum Simulator](#simulator) | one UV-Vis spectrum | no new spectrum |
+| [Append Kinetics](#append) | two or more kinetic runs | `<first>_app` |
+| [Despike](#despike) | one | `<name>_despike` |
+| [Curve Fit](#curvefit) | one | `<name>_fit`, `<name>_res` |
 
 Numbers typed in the boxes are written with a decimal point.
+
+# append | Append Kinetics
+
+Joins kinetic runs into one trace, for example a measurement that was stopped and started again. The runs are put in the order of their start dates and each one is placed at its true distance in time from the first, so the pause between two runs remains in the time axis (the graph draws a straight segment across it). Without usable dates, or if the dates would make two runs overlap, a run is placed one interval after the end of the previous one, in the order of the list. Absorbance values are not shifted. The runs must have the same wavelength, time unit and ordinate. The result is a new trace named after the first run with the ending `_app`; `Junctions` in the metadata lists where each further run starts, the length of the pause and how it was placed. The original runs are kept and can be hidden.
+
+# despike | Despike
+
+Removes spikes or a disturbed stretch, such as the jumps recorded while a cuvette is handled during a kinetic run. Only the interval between the two vertical lines is treated; they are dragged on the graph or typed in `From` and `To`. The points that will be treated are marked in red. The lines can also be dragged while the zoom or pan tool is active: a press on a line moves it, a press elsewhere zooms or pans. If the graph is zoomed when the tool is opened, the view is kept and the lines are placed inside it; `Bring cursors into view` does the same after a later zoom. **Apply** and **Cancel** keep the zoom too. The same holds for [Curve Fit](#curvefit).
+
+- `Detect spikes`: a point is treated when it is farther from the running median of `Window` points than `Threshold` times the noise. The window must be more than twice as wide as the widest spike. A lower threshold treats more points; sharp true peaks can be taken for spikes.
+- `Whole interval`: every point between the lines is treated. This is the way to cut out a long disturbance.
+
+The treated points are replaced by a straight line between the good neighbours, or removed with `Remove the points`. A change of level that stays after a disturbance is not corrected. The result is a new trace `<name>_despike`; the original is kept.
+
+# curvefit | Curve Fit
+
+Fits a function to the interval between the two vertical lines. The fit is repeated when a line is released, a value is confirmed or another model is chosen; no starting values are needed.
+
+| Model | Function |
+| Linear | y = a + b·x |
+| Polynomial, 2nd and 3rd degree | y = a + b·x + c·x² (+ d·x³) |
+| Exponential | y = y0 + A·exp(-t/tau) |
+| Exponential + linear drift | y = y0 + A·exp(-t/tau) + m·t |
+| Double exponential | y = y0 + A1·exp(-t/tau1) + A2·exp(-t/tau2) |
+| Stretched exponential | y = y0 + A·exp(-(t/tau)^beta) |
+| Second order | y = y0 + A/(1 + t/tau) |
+| Power law | y = a·x^b, X above zero |
+| Gaussian + offset | y = y0 + A·exp(-(x-xc)²/(2·w²)) |
+| Lorentzian + offset | y = y0 + A/(1 + ((x-xc)/w)²), w = half width at half height |
+| Sigmoid (logistic) | y = y0 + A/(1 + exp(-(x-xc)/w)) |
+
+In the exponential and second order models `t` is counted from the first point of the interval, so `A` is the amplitude there. For the exponential models the rate constants `k = 1/tau` and the half-lives are listed too; in the second order model `tau` is the half-life of the amplitude A. The values after ± are standard errors from the least-squares fit, which assume independent noise and a correct model: they are usually smaller than the true uncertainty. A warning says when a parameter stopped at the limit of the search, which means that the interval does not determine it. Non-linear models need `scipy`.
+
+**Apply** stores the fitted curve over the interval as `<name>_fit`, with the parameters in the metadata, and optionally the residuals as `<name>_res`. `Copy results` puts the text of the results on the clipboard.
+
+A fitted curve is not a measurement: it is drawn dashed and its name is written in red in the list. A click on its name, or on the curve in the graph, shows the function and the parameters in the metadata panel. To resume it, select it and press `Curve Fit`, or double-click its name: the tool opens on the trace that was fitted, with the same model and interval; **Apply** rewrites that fit (and its residuals), `Apply as a new fit` keeps the old one and adds another. Opening the tool on a trace that already has a fit starts from the model and interval of the last one. Fits are kept in saved sessions.
 
 # average | Average Selected
 
@@ -928,9 +1474,13 @@ These results refer to one spectrophotometer, POPC-cholesterol-PEG liposomes and
 
 ## Export CSV
 
-`File > Export CSV` writes all the spectra, hidden ones included, in one comma-separated file with X in the first column.
+`File > Export CSV` writes all the spectra, hidden ones included, with their metadata, in the layout of the Cary exports:
 
-> The values are written with 4 decimals. Very small signals, such as derivatives, lose precision: copy them with the right-click menu of the list instead.
+- a row with the names and a row with the axes;
+- one pair of columns (X, Y) for each spectrum, so that spectra with different X values keep their own;
+- after an empty line, one block for each spectrum with the acquisition parameters, the operations carried out and, for a fitted curve, function and parameters.
+
+Opening the file restores spectra, metadata and fits. Another program reading it as a table has to take two header rows and stop at the first empty line.
 
 ## Figures
 
@@ -960,7 +1510,7 @@ Python with `numpy`, `pandas` and `matplotlib`. Optional: `scipy` (fits and simu
 The source code and the instructions for reporting a file that does not load are at github.com/milanone/LabSpectrumManager (MIT licence, Francesco Milano). The guide opens with `Help > Program guide` or the `F1` key.
 """.replace("{SCATTER_FORM}", SCATTER_FORM).replace("{VERSION}", __version__)
 
-HELP_TOOL_SECTIONS = ("average", "subtraction", "scattering", "normalize", "baseline", "adaptive", "linear", "smooth",
+HELP_TOOL_SECTIONS = ("append", "despike", "curvefit", "average","subtraction", "scattering", "normalize", "baseline", "adaptive", "linear", "smooth",
                       "derivative", "shift", "deconvolution", "trim", "simulator",
                       "simfields", "simmodel", "simresults")
 
@@ -1272,6 +1822,11 @@ class LabSpectrumManager:
         self._tr_drag     = None   # 'lo' | 'hi' | None
         self._tr_cids     = []     # canvas connection IDs
 
+        # Despike and curve fit panels
+        self._ds_name = self._ds_x = self._ds_y = None
+        self._ds_lines = {}
+        self._ft_name = self._ft_x = self._ft_y = self._ft_line = self._ft_result = self._ft_editing = None
+
         # Linear baseline panel (a straight line drawn on the graph)
         self._lb_name  = None
         self._lb_x     = None
@@ -1290,7 +1845,7 @@ class LabSpectrumManager:
         # --- MENU ---
         self.menu_bar = tk.Menu(root)
         self.file_menu = tk.Menu(self.menu_bar, tearoff=0)
-        self.file_menu.add_command(label="Open Files (.dsp, .dsw, .sp, .spc, .vspd, .csv, .txt)", command=self.carica_da_dialog)
+        self.file_menu.add_command(label="Open Files (.dsp, .dsw, .dti, .sp, .spc, .vspd, .csv, .txt)", command=self.carica_da_dialog)
         self.file_menu.add_separator()
         self.file_menu.add_command(label="Open Session...", command=self.apri_sessione)
         self.file_menu.add_command(label="Save Session...", command=self.salva_sessione)
@@ -1359,6 +1914,7 @@ class LabSpectrumManager:
         self.canvas.mpl_connect('axes_leave_event', self.on_mouse_leave)
         self.canvas.mpl_connect('button_press_event', self._cursor_drag_start)
         self.canvas.mpl_connect('button_release_event', self._cursor_drag_stop)
+        self.canvas.mpl_connect('button_press_event', self._pick_fit_curve)
         # Incolla dati x,y dalla clipboard: clic sul grafico per il focus, poi Ctrl+V
         plot_widget = self.canvas.get_tk_widget()
         plot_widget.bind('<Button-1>', lambda e: plot_widget.focus_set(), add='+')
@@ -1392,7 +1948,8 @@ class LabSpectrumManager:
         self.file_listbox = Listbox(self.f_right_inner, selectmode=tk.MULTIPLE, height=8, font=('Arial', 9))
         self.file_listbox.pack(padx=10, pady=5, fill=tk.X)
         self.file_listbox.bind('<Button-3>', self._listbox_tasto_destro)
-        self.file_listbox.bind('<<ListboxSelect>>', lambda e: self._evidenzia_selezionati())
+        self.file_listbox.bind('<<ListboxSelect>>', lambda e: self._on_list_select())
+        self.file_listbox.bind('<Double-Button-1>', self._on_list_double_click)
 
         btn_frame = tk.Frame(self.f_right_inner, bg='#f0f4f7')
         btn_frame.pack(fill=tk.X, padx=10)
@@ -1429,6 +1986,9 @@ class LabSpectrumManager:
             ("Shift / Scale",         self.apri_shift_scale,           '#f8bbd0'),
             ("Linear Baseline",       self.open_linear_baseline,       '#ffecb3'),
             ("Spectrum Simulator",    self.open_simulator,             '#e1f5fe'),
+            ("Append Kinetics",       self.append_kinetics,            '#dcedc8'),
+            ("Despike",               self.open_despike,               '#ffccbc'),
+            ("Curve Fit",             self.open_curve_fit,             '#b2dfdb'),
         ]
         for i, (testo, comando, colore) in enumerate(operazioni):
             tk.Button(btn_frame_ops, text=testo, command=comando, bg=colore,
@@ -1496,12 +2056,16 @@ class LabSpectrumManager:
         self.f_linbase = tk.Frame(self.f_right_inner, bg='#f0f4f7')
         self._build_linear_baseline_panel()
 
+        # --- despike and curve fit panels (hidden by default) ---
+        self.f_despike = tk.Frame(self.f_right_inner, bg='#f0f4f7')
+        self._build_despike_panel()
+        self.f_fit = tk.Frame(self.f_right_inner, bg='#f0f4f7')
+        self._build_fit_panel()
+
         self.paned.add(self.f_right, width=400)
 
         if len(sys.argv) > 1:
-            for i in range(1, len(sys.argv)):
-                self.processa_file(sys.argv[i])
-            self.aggiorna_vista()
+            self._open_files(sys.argv[1:])
 
     # --- PANNELLO SCATTERING: costruzione widget (una sola volta) ---
     def _costruisci_pannello_scattering(self):
@@ -1702,6 +2266,7 @@ class LabSpectrumManager:
         self.v_line = self.v_text = None
         tipo = self.spectra[name]['info']['Type']
         self.ax.set_xlabel("Raman shift (cm⁻¹)" if tipo == 'Raman' else "Wavelength (nm)")
+        self._time_xlabel(tipo)
         self.ax.set_ylabel("Intensity (A.U.)" if tipo in ('Fluorescence', 'Raman') else "Absorbance")
         self.ax.grid(True, linestyle=':', alpha=0.6)
 
@@ -2349,6 +2914,7 @@ class LabSpectrumManager:
         else:
             self.ax.set_xlabel("Wavelength (nm)")
             self.ax.set_ylabel("Absorbance")
+        self._time_xlabel(tipo)
         self.ax.grid(True, linestyle=':', alpha=0.6)
 
         self._sub_lines['ref'],  = self.ax.plot([], [], color='gray', lw=1.2,
@@ -2559,6 +3125,7 @@ class LabSpectrumManager:
         else:
             self.ax.set_xlabel("Wavelength (nm)")
             self.ax.set_ylabel("Normalized Absorbance")
+        self._time_xlabel(tipo)
         self.ax.grid(True, linestyle=':', alpha=0.6)
 
         colors = plt.rcParams['axes.prop_cycle'].by_key()['color']
@@ -3025,6 +3592,7 @@ class LabSpectrumManager:
         else:
             self.ax.set_xlabel("Wavelength (nm)")
             self.ax.set_ylabel("Absorbance")
+        self._time_xlabel(tipo)
         self.ax.grid(True, linestyle=':', alpha=0.6)
 
         # In anteprima mostriamo solo originale + baseline (stessa scala):
@@ -3207,6 +3775,7 @@ class LabSpectrumManager:
         else:
             self.ax.set_xlabel("Wavelength (nm)")
             self.ax.set_ylabel("Absorbance")
+        self._time_xlabel(tipo)
         self.ax.grid(True, linestyle=':', alpha=0.6)
 
         self._sm_lines['orig'], = self.ax.plot(self._sm_x, self._sm_y,
@@ -3386,6 +3955,7 @@ class LabSpectrumManager:
             self.ax.set_xlabel("Raman shift (cm⁻¹)")
         else:
             self.ax.set_xlabel("Wavelength (nm)")
+        self._time_xlabel(tipo)
         self.ax.set_ylabel("d/dx")
         self.ax.grid(True, linestyle=':', alpha=0.6)
         self.ax.axhline(0, color='gray', lw=0.8, ls=':')
@@ -3522,6 +4092,7 @@ class LabSpectrumManager:
         else:
             self.ax.set_xlabel("Wavelength (nm)")
             self.ax.set_ylabel("Absorbance")
+        self._time_xlabel(tipo)
         self.ax.grid(True, linestyle=':', alpha=0.6)
 
         # Gli altri spettri visibili (stesso tipo) restano disegnati fermi come riferimento, con il
@@ -3996,6 +4567,7 @@ class LabSpectrumManager:
         else:
             self.ax.set_xlabel("Wavelength (nm)")
             self.ax.set_ylabel("Absorbance")
+        self._time_xlabel(tipo)
         self.ax.grid(True, linestyle=':', alpha=0.6)
 
         self.ax.plot(x, y, color='steelblue', alpha=0.5, lw=1.5, label=f'{self._dc_name}')
@@ -4192,6 +4764,7 @@ class LabSpectrumManager:
         else:
             self.ax.set_xlabel("Wavelength (nm)")
             self.ax.set_ylabel("Absorbance")
+        self._time_xlabel(tipo)
         self.ax.grid(True, linestyle=':', alpha=0.6)
 
         self._tr_lines['orig'], = self.ax.plot(self._tr_x, self._tr_y,
@@ -4350,6 +4923,366 @@ class LabSpectrumManager:
         self.f_trim.pack_forget()
         self.f_metadata.pack(fill=tk.BOTH, expand=True)
 
+    # --- DESPIKE AND CURVE FIT PANELS ---
+    def _setup_preview_axes(self, name):
+        """Axes of a panel preview for the type of the spectrum `name`."""
+        self.ax.clear()
+        self.v_line = self.v_text = None
+        x_long, x_unit, y_long, y_unit = self._origin_headers(name)
+        kind = self.spectra[name]['info']['Type']
+        if kind == 'FTIR':
+            y_long, y_unit = self._ftir_ylabel([name]), ''
+        self.ax.set_xlabel(f"{x_long} ({x_unit.replace('cm-1', 'cm⁻¹')})")
+        self.ax.set_ylabel(f"{y_long} ({y_unit})" if y_unit else y_long)
+        self.ax.grid(True, linestyle=':', alpha=0.6)
+        if kind == 'FTIR':
+            self.ax.invert_xaxis()
+
+    def _view_snapshot(self):
+        """Limits of the graph if the user zoomed or panned, else None."""
+        if self.toolbar._nav_stack() is None:
+            return None
+        return self.ax.get_xlim(), self.ax.get_ylim()
+
+    def _view_restore(self, view):
+        """Applies the limits of _view_snapshot() to a freshly drawn graph; Home goes back to the full view."""
+        self.toolbar.update()
+        if view is None:
+            return
+        self.toolbar.push_current()
+        self.ax.set_xlim(view[0])
+        self.ax.set_ylim(view[1])
+        self.toolbar.push_current()
+        self.canvas.draw_idle()
+
+    def _single_trace(self, title, name=None):
+        """(name, x, y) of `name`, else of the one selected spectrum, without missing values, or None."""
+        if name is None:
+            sel = self._selezione_effettiva()
+            if len(sel) != 1:
+                messagebox.showwarning(title, "Selezionare un solo spettro.")
+                return None
+            name = self.file_listbox.get(sel[0])
+        series = self.spectra[name]['df'][name].dropna()
+        if len(series) < 5:
+            messagebox.showwarning(title, "La traccia contiene meno di 5 punti.")
+            return None
+        return name, series.index.to_numpy(dtype=float), series.to_numpy(dtype=float)
+
+    def _store_derived(self, source, suffix, x, y, extra, replace=None):
+        """Adds `<source>_<suffix>` (numbered if taken), or rewrites the entry `replace` in its place."""
+        label = f"{source}_{suffix}"
+        final, counter = replace or label, 2
+        while replace is None and final in self.spectra:
+            final = f"{label}_{counter}"
+            counter += 1
+        info = dict(self.spectra[source]['info'])
+        info.update({'Sample': final, 'Derived from': source}, **extra)
+        index = pd.Index(x, name=self.spectra[source]['df'].index.name)
+        self.spectra[final] = {'df': pd.DataFrame({final: y}, index=index), 'info': info}
+        self._dirty = True
+        return final
+
+    def _build_despike_panel(self):
+        bg = '#f0f4f7'
+        tk.Label(self.f_despike, text="DESPIKE", font=('Arial', 10, 'bold'), bg=bg).pack(pady=(15, 2))
+        self._ds_label_name = tk.Label(self.f_despike, text="", font=('Consolas', 9, 'italic'), bg=bg,
+                                       wraplength=360, justify='left')
+        self._ds_label_name.pack(padx=10)
+        tk.Label(self.f_despike,
+                 text="Only the interval between the two vertical lines\n"
+                      "is treated. Drag them or type the values.",
+                 font=('Consolas', 8), bg=bg, fg='#555555', justify='left').pack(padx=10, pady=(6, 2))
+        self._ds_range = RangeCursors(self, self.f_despike, lambda final: self._ds_preview(final))
+        self._ds_mode = tk.StringVar(value='spikes')
+        for value, text in (('spikes', "Detect spikes"), ('range', "Whole interval")):
+            tk.Radiobutton(self.f_despike, text=text, variable=self._ds_mode, value=value, bg=bg,
+                           command=lambda: self._ds_preview(True)).pack(anchor='w', padx=20)
+        grid = tk.Frame(self.f_despike, bg=bg)
+        grid.pack(padx=10, pady=(4, 0))
+        self._ds_window = tk.StringVar(value='11')
+        self._ds_threshold = tk.StringVar(value='5')
+        for row, (text, var, lo, hi, step) in enumerate((("Window (points)", self._ds_window, 3, 999, 2),
+                                                         ("Threshold (x noise)", self._ds_threshold, 1, 100, 0.5))):
+            tk.Label(grid, text=text, bg=bg, font=('Consolas', 9)).grid(row=row, column=0, sticky='w')
+            box = tk.Spinbox(grid, textvariable=var, from_=lo, to=hi, increment=step, width=7,
+                             command=lambda: self._ds_preview(True))
+            box.grid(row=row, column=1, padx=(8, 0), pady=2)
+            box.bind('<Return>', lambda e: self._ds_preview(True))
+            box.bind('<FocusOut>', lambda e: self._ds_preview(True))
+        self._ds_remove = tk.BooleanVar(value=False)
+        tk.Checkbutton(self.f_despike, text="Remove the points (instead of interpolating)", variable=self._ds_remove,
+                       bg=bg, command=lambda: self._ds_preview(True)).pack(anchor='w', padx=20, pady=(4, 0))
+        self._ds_info = tk.Label(self.f_despike, text="", font=('Consolas', 8), bg=bg, fg='#555555',
+                                 wraplength=360, justify='left')
+        self._ds_info.pack(padx=10, pady=(4, 0))
+        buttons = tk.Frame(self.f_despike, bg=bg)
+        buttons.pack(fill=tk.X, padx=10, pady=10)
+        tk.Button(buttons, text="Apply", command=self._ds_apply, bg='#2ecc71', fg='white',
+                  font=('Arial', 9, 'bold')).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+        tk.Button(buttons, text="Cancel", command=self._ds_cancel).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+
+    def open_despike(self):
+        if self._refuse_if_panel_open("Despike"):
+            return
+        trace = self._single_trace("Despike")
+        if trace is None:
+            return
+        if 'fit' in self.spectra[trace[0]]:
+            messagebox.showwarning("Despike", "La traccia selezionata è una curva di fit, non una misura.")
+            return
+        self._ds_name, self._ds_x, self._ds_y = trace
+        self._ds_label_name.config(text=self._ds_name)
+        view = self._view_snapshot()
+        self._setup_preview_axes(self._ds_name)
+        self._ds_lines = {
+            'orig': self.ax.plot(self._ds_x, self._ds_y, color='steelblue', alpha=0.5, lw=1.0, label='original')[0],
+            'new': self.ax.plot(self._ds_x, self._ds_y, color='black', lw=1.2, label=f'{self._ds_name}_despike')[0],
+            'bad': self.ax.plot([], [], 'o', color='red', ms=3, label='treated points')[0],
+        }
+        self.ax.legend(fontsize=8)
+        self._ds_range.attach(self._ds_x)
+        self.f_metadata.pack_forget()
+        self.f_despike.pack(fill=tk.BOTH, expand=True)
+        self.canvas.draw()
+        self._view_restore(view)
+        if view is not None:
+            self._ds_range.into_view()
+        self._ds_preview(True)
+
+    def _ds_compute(self):
+        window = int(float(self._ds_window.get()))
+        threshold = float(self._ds_threshold.get())
+        if window < 3 or threshold <= 0:
+            raise ValueError("the window needs at least 3 points and the threshold a positive value")
+        lo, hi = self._ds_range.limits()
+        x, y, flagged = despike(self._ds_x, self._ds_y, window, threshold, lo, hi,
+                                whole_range=self._ds_mode.get() == 'range', remove=self._ds_remove.get())
+        return x, y, flagged, (lo, hi, window, threshold)
+
+    def _ds_preview(self, final=True):
+        if self._ds_name is None or not final:
+            self.canvas.draw_idle()
+            return
+        try:
+            x, y, flagged, _ = self._ds_compute()
+        except ValueError as e:
+            self._ds_lines['new'].set_data([], [])
+            self._ds_lines['bad'].set_data([], [])
+            self._ds_info.config(text=str(e))
+        else:
+            self._ds_lines['new'].set_data(x, y)
+            self._ds_lines['bad'].set_data(self._ds_x[flagged], self._ds_y[flagged])
+            self._ds_info.config(text=f"{int(flagged.sum())} points treated")
+        self.canvas.draw_idle()
+
+    def _ds_apply(self):
+        self._ds_range.commit()
+        try:
+            x, y, flagged, (lo, hi, window, threshold) = self._ds_compute()
+        except ValueError as e:
+            messagebox.showwarning("Despike", str(e))
+            return
+        if not flagged.any():
+            messagebox.showwarning("Despike", "Nessun punto da trattare con queste impostazioni.")
+            return
+        how = 'whole interval' if self._ds_mode.get() == 'range' \
+            else f'spikes, window {window}, threshold {threshold:g}'
+        extra = {'Operation': 'Despike', 'Despike Range': f"{lo:.6g} to {hi:.6g}",
+                 'Despike Method': how,
+                 'Despike Points': f"{int(flagged.sum())} {'removed' if self._ds_remove.get() else 'interpolated'}"}
+        self._store_derived(self._ds_name, 'despike', x, y, extra)
+        self._ds_finish()
+
+    def _ds_cancel(self):
+        self._ds_finish()
+
+    def _ds_finish(self):
+        view = self._view_snapshot()
+        self._ds_close()
+        self.aggiorna_vista()
+        self._view_restore(view)
+
+    def _ds_close(self):
+        self._ds_range.detach()
+        self._ds_name = self._ds_x = self._ds_y = None
+        self._ds_lines = {}
+        self.f_despike.pack_forget()
+        self.f_metadata.pack(fill=tk.BOTH, expand=True)
+
+    def _build_fit_panel(self):
+        bg = '#f0f4f7'
+        tk.Label(self.f_fit, text="CURVE FIT", font=('Arial', 10, 'bold'), bg=bg).pack(pady=(15, 2))
+        self._ft_label_name = tk.Label(self.f_fit, text="", font=('Consolas', 9, 'italic'), bg=bg,
+                                       wraplength=360, justify='left')
+        self._ft_label_name.pack(padx=10)
+        self._ft_model = tk.StringVar(value='Exponential')
+        box = ttk.Combobox(self.f_fit, textvariable=self._ft_model, values=list(FIT_MODELS), state='readonly',
+                           width=32)
+        box.pack(padx=10, pady=(6, 2))
+        box.bind('<<ComboboxSelected>>', lambda e: self._ft_run())
+        tk.Label(self.f_fit,
+                 text="The fit uses the interval between the two\nvertical lines. Drag them or type the values.",
+                 font=('Consolas', 8), bg=bg, fg='#555555', justify='left').pack(padx=10, pady=(4, 2))
+        self._ft_range = RangeCursors(self, self.f_fit, lambda final: self._ft_changed(final))
+        self._ft_text = tk.Text(self.f_fit, width=48, height=14, font=('Consolas', 9), wrap='word')
+        self._ft_text.pack(padx=10, pady=(6, 2))
+        self._ft_keep_res = tk.BooleanVar(value=False)
+        tk.Checkbutton(self.f_fit, text="Store the residuals as well", variable=self._ft_keep_res,
+                       bg=bg).pack(anchor='w', padx=20)
+        buttons = tk.Frame(self.f_fit, bg=bg)
+        buttons.pack(fill=tk.X, padx=10, pady=(8, 2))
+        self._ft_buttons = buttons
+        self._ft_as_new = tk.Button(self.f_fit, text="Apply as a new fit",
+                                    command=lambda: self._ft_apply(as_new=True))      # shown when resuming a fit
+        tk.Button(buttons, text="Apply", command=self._ft_apply, bg='#2ecc71', fg='white',
+                  font=('Arial', 9, 'bold')).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+        tk.Button(buttons, text="Cancel", command=self._ft_cancel).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+        self._ft_copy_button = tk.Button(self.f_fit, text="Copy results", command=self._ft_copy)
+        self._ft_copy_button.pack(fill=tk.X, padx=12, pady=(0, 10))
+
+    def open_curve_fit(self, name=None):
+        """Opens the panel on the selected trace. On a fitted curve it resumes that fit (model and interval, on the
+        trace it was fitted on) and Apply rewrites it; on a trace that has fits, the last one gives the starting
+        model and interval and Apply adds a new one."""
+        if self._refuse_if_panel_open("Curve Fit"):
+            return
+        if name is None:
+            name = self._clicked_fit()
+        if name is None:
+            trace = self._single_trace("Curve Fit")
+            if trace is None:
+                return
+            name = trace[0]
+        editing = name if 'fit' in self.spectra[name] else None
+        if editing:
+            previous = self.spectra[editing]['fit']
+            name = previous['source']
+            if name not in self.spectra:
+                messagebox.showwarning("Curve Fit", f"La traccia '{name}' su cui è stato fatto il fit non c'è più.")
+                return
+        else:
+            previous = next((d['fit'] for d in reversed(list(self.spectra.values()))
+                             if d.get('fit', {}).get('source') == name), None)
+        trace = self._single_trace("Curve Fit", name)
+        if trace is None:
+            return
+        self._ft_name, self._ft_x, self._ft_y = trace
+        self._ft_editing = editing
+        self._ft_label_name.config(text=f"{name}\nresuming {editing}" if editing else name)
+        residuals = any(d.get('residual_of') == editing for d in self.spectra.values()) if editing else False
+        self._ft_keep_res.set(residuals)
+        if previous and previous['model'] in FIT_MODELS:
+            self._ft_model.set(previous['model'])
+        if editing:
+            self._ft_as_new.pack(fill=tk.X, padx=12, pady=(0, 2), before=self._ft_copy_button)
+        else:
+            self._ft_as_new.pack_forget()
+        view = self._view_snapshot()
+        self._setup_preview_axes(self._ft_name)
+        self.ax.plot(self._ft_x, self._ft_y, color='steelblue', lw=1.2, label=self._ft_name)
+        self._ft_line = self.ax.plot([], [], color='red', lw=1.8, label='fit')[0]
+        self.ax.legend(fontsize=8)
+        self._ft_range.attach(self._ft_x)
+        self.f_metadata.pack_forget()
+        self.f_fit.pack(fill=tk.BOTH, expand=True)
+        self.canvas.draw()
+        self._view_restore(view)
+        if previous:
+            self._ft_range.set(previous['lo'], previous['hi'])
+            self._ft_run()
+        elif view is not None:
+            self._ft_range.into_view()
+        else:
+            self._ft_run()
+
+    def _ft_changed(self, final):
+        if final:
+            self._ft_run()
+        else:
+            self._ft_forget()       # the curve shown belongs to the previous interval
+            self.canvas.draw_idle()
+
+    def _ft_forget(self):
+        self._ft_result = None
+        self._ft_line.set_data([], [])
+
+    def _ft_show(self, text):
+        self._ft_text.delete('1.0', tk.END)
+        self._ft_text.insert('1.0', text)
+
+    def _ft_run(self):
+        if self._ft_name is None:
+            return
+        lo, hi = self._ft_range.limits()
+        inside = (self._ft_x >= lo) & (self._ft_x <= hi)
+        self._ft_forget()
+        try:
+            result = fit_model(self._ft_model.get(), self._ft_x[inside], self._ft_y[inside])
+        except ImportError:
+            self._ft_show("This model needs scipy (pip install scipy).")
+        except (ValueError, np.linalg.LinAlgError) as e:
+            self._ft_show(f"No fit: {e}")
+        else:
+            self._ft_result = result
+            self._ft_inside = inside
+            self._ft_limits = (lo, hi)
+            xs = np.sort(self._ft_x[inside])
+            self._ft_line.set_data(xs, result['curve'](xs))
+            self._ft_show(fit_report(result, lo, hi))
+        self.canvas.draw_idle()
+
+    def _ft_copy(self):
+        if self._ft_result is None:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(f"{self._ft_name}\n{fit_report(self._ft_result, *self._ft_limits)}")
+
+    def _ft_apply(self, as_new=False):
+        self._ft_range.commit()
+        result = self._ft_result
+        if result is None:
+            messagebox.showwarning("Curve Fit", "Non c'è un fit valido da salvare.")
+            return
+        x = self._ft_x[self._ft_inside]
+        y = result['curve'](x)
+        lo, hi = self._ft_limits
+        extra = {'Operation': 'Curve fit', 'Fit Model': f"{result['model']}: {result['formula']}",
+                 'Fit Range': f"{lo:.6g} to {hi:.6g}"}
+        if result['x0'] is not None:
+            extra['Fit t origin'] = f"{result['x0']:.6g}"
+        for name, value, error in result['params']:
+            extra[f"Fit {name}"] = f"{value:.6g} ± {error:.2g}"
+        extra['Fit R²'] = f"{result['r2']:.6f}"
+        extra['Fit rms'] = f"{result['rms']:.4g}"
+        source = self._ft_name
+        editing = None if as_new else self._ft_editing
+        fitted = self._store_derived(source, 'fit', x, y, extra, replace=editing)
+        self.spectra[fitted]['fit'] = {'source': source, 'model': result['model'], 'lo': lo, 'hi': hi,
+                                       'report': fit_report(result, lo, hi)}
+        residuals = next((n for n, d in self.spectra.items() if d.get('residual_of') == fitted), None)
+        if residuals or self._ft_keep_res.get():
+            residuals = self._store_derived(source, 'res', x, self._ft_y[self._ft_inside] - y,
+                                            dict(extra, Operation='Curve fit residuals'), replace=residuals)
+            self.spectra[residuals]['residual_of'] = fitted
+        self._ft_finish()
+        self._select_only(fitted)
+
+    def _ft_cancel(self):
+        self._ft_finish()
+
+    def _ft_finish(self):
+        view = self._view_snapshot()
+        self._ft_close()
+        self.aggiorna_vista()
+        self._view_restore(view)
+
+    def _ft_close(self):
+        self._ft_range.detach()
+        self._ft_name = self._ft_x = self._ft_y = self._ft_line = self._ft_result = self._ft_editing = None
+        self.f_fit.pack_forget()
+        self.f_metadata.pack(fill=tk.BOTH, expand=True)
+
     # --- LINEAR BASELINE PANEL: a straight line drawn on the graph, subtracted over the whole spectrum ---
     # Unlike "Baseline (FTIR)", the ends are free points (not tied to the data) and the line is
     # extrapolated beyond them, which is what a linear drift needs.
@@ -4425,6 +5358,7 @@ class LabSpectrumManager:
         else:
             self.ax.set_xlabel("Wavelength (nm)")
             self.ax.set_ylabel("Absorbance")
+        self._time_xlabel(kind)
         self.ax.grid(True, linestyle=':', alpha=0.6)
 
         # Initial line: through the two ends of the spectrum
@@ -4589,7 +5523,8 @@ class LabSpectrumManager:
                 or self._bl_name is not None or self._ab_name is not None
                 or self._sm_name is not None or self._dc_name is not None
                 or self._tr_name is not None or self._dv_name is not None
-                or self._ss_names or self._lb_name is not None)
+                or self._ss_names or self._lb_name is not None
+                or self._ds_name is not None or self._ft_name is not None)
 
     def _cursor_best_position(self):
         """Sceglie l'angolo del grafico con minor densità di punti tracciati nelle
@@ -4662,18 +5597,27 @@ class LabSpectrumManager:
 
     # --- FILE I/O ---
     def handle_drop(self, event):
-        files = self.root.tk.splitlist(event.data)
-        for f in files:
-            self.processa_file(f.strip('{}'))
-        self.current_dir = os.path.dirname(files[-1].strip('{}'))
-        self.aggiorna_vista()
+        files = [f.strip('{}') for f in self.root.tk.splitlist(event.data)]
+        self.current_dir = os.path.dirname(files[-1])
+        self._open_files(files)
 
     def carica_da_dialog(self):
         paths = filedialog.askopenfilenames(initialdir=self.current_dir,
-                                            filetypes=[("Spectra Files", "*.dsp *.dsw *.sp *.csv *.spc *.SPC *.vspd *.txt"), ("All Files", "*.*")])
+                                            filetypes=[("Spectra Files", "*.dsp *.dsw *.dti *.sp *.csv *.spc *.SPC *.vspd *.txt *.lsmsession"), ("All Files", "*.*")])
         if paths:
-            for p in paths: self.processa_file(p)
             self.current_dir = os.path.dirname(paths[-1])
+            self._open_files(paths)
+
+    def _open_files(self, paths):
+        """Opens files chosen, dropped or given on the command line. A session replaces what is loaded, so it
+        goes first (only one of them) and the spectrum files are added to it."""
+        sessions = [p for p in paths if p.lower().endswith('.lsmsession')]
+        others = [p for p in paths if not p.lower().endswith('.lsmsession')]
+        if sessions:
+            self.apri_sessione(sessions[0])     # redraws by itself, and may reopen a suspended deconvolution
+        for p in others:
+            self.processa_file(p)
+        if others:
             self.aggiorna_vista()
 
     def _menu_grafico(self, event):
@@ -4808,6 +5752,8 @@ class LabSpectrumManager:
                 self.leggi_dsp(path)
             elif ext == '.dsw':
                 self.leggi_dsw(path)
+            elif ext == '.dti':
+                self.leggi_dti(path)
             elif ext == '.sp':
                 self.leggi_sp(path)
             elif ext == '.csv':
@@ -4818,6 +5764,8 @@ class LabSpectrumManager:
                 self.leggi_vspd(path)
             elif ext == '.txt':
                 self.leggi_txt(path)
+            elif os.path.isfile(path):     # other command-line words are not files
+                messagebox.showerror("Error", f"Formato non riconosciuto: {os.path.basename(path)}")
         except Exception as e:
             traceback.print_exc()
             messagebox.showerror("Error", f"Could not read {os.path.basename(path)}: {e}")
@@ -4833,6 +5781,71 @@ class LabSpectrumManager:
         out[mask] = np.round(vals * scale) / scale
         return out
 
+    def leggi_dti(self, path):
+        """Thermo GENESYS 180 kinetics (.dti, written by VISIONlite Rate): a text file with one value per line.
+        Header lines used (0-based): 0 magic 'sinacsa', 1 'Time', 4 time unit, 5 start, 6 end, 7 interval,
+        8 number of points, 9 ordinate ('A'), 12 wavelength, 15 start date, 19 log of the run; the values follow
+        '#DATA'. The file stores no times: they are the nominal ones, evenly spaced from start to end."""
+        with open(path, 'r', encoding='cp1252', errors='replace') as f:
+            lines = [line.strip() for line in f.read().splitlines()]
+        if len(lines) < 20 or lines[0] != 'sinacsa' or lines[1] != 'Time':
+            raise ValueError("not a GENESYS kinetics .dti file (header 'sinacsa' / 'Time' missing)")
+        unit = lines[4]
+        start, end, n_points = float(lines[5]), float(lines[6]), int(lines[8])
+        values = [v for v in lines[lines.index('#DATA') + 1:] if v]
+        if len(values) < n_points:
+            raise ValueError(f"file truncated: {len(values)} values instead of {n_points}")
+        y = np.array([float(v) for v in values[:n_points]])
+        name = os.path.splitext(os.path.basename(path))[0]
+        info = {'Sample': name, 'File': os.path.basename(path), 'Date': lines[15], 'Type': 'Kinetics',
+                'X Axis': f'Time ({unit})', 'Wavelength': f'{lines[12]} nm',
+                'Interval': f'{float(lines[7]):.6g} {unit}'}
+        if lines[9] != 'A':
+            info['Y Axis'] = lines[9]
+        info.update(self._genesys_header(lines))
+        log = [part for part in lines[19].split('|')[1::3] if part]
+        if log:
+            info['Instrument log'] = ' '.join(log)      # also for a header too short for the other fields
+        self.spectra[name] = {
+            'df': pd.DataFrame({name: y}, index=pd.Index(self._time_grid(start, end, float(lines[7]), n_points),
+                                                         name=info['X Axis'])),
+            'info': info,
+        }
+
+    @staticmethod
+    def _genesys_header(lines):
+        """Metadata at fixed positions in the header of the GENESYS (VISIONlite) .dsp and .dti files. Only the
+        fields whose meaning is evident from the files seen are read."""
+        head = lines[:lines.index('#DATA')] if '#DATA' in lines else lines
+        if len(head) < 43 or head[0] != 'sinacsa':
+            return {}
+        fields = (('User', 13), ('Started', 15), ('Saved', 16), ('Method', 20), ('Instrument', 28),
+                  ('Serial Number', 30), ('Accessory', 38), ('Software Version', 42))
+        meta = {key: head[i].strip() for key, i in fields if head[i].strip()}
+        log = [part for part in head[19].split('|')[1::3] if part]    # 'Versione n, ...: |message||' per entry
+        if log:
+            meta['Instrument log'] = ' '.join(log)
+        return meta
+
+    @staticmethod
+    def _time_grid(start, end, interval, n):
+        """Times of a run. They are built from the interval when it agrees with start and end (the end is written
+        with 6 decimals only, so spacing from it would give two runs with the same interval slightly different
+        times, and each its own rows in the data table), else evenly between start and end."""
+        times = start + np.arange(n) * interval
+        if n < 2 or abs(times[-1] - end) > interval / 2:
+            times = np.linspace(start, end, n)
+        return np.round(times, 6)
+
+    def _time_axis_label(self):
+        return next((d['info'].get('X Axis', 'Time (min)') for d in self.spectra.values()
+                     if d['info']['Type'] == 'Kinetics'), 'Time (min)')
+
+    def _time_xlabel(self, kind):
+        """Pannelli operazione: per le cinetiche l'asse X è il tempo, non la lunghezza d'onda."""
+        if kind == 'Kinetics':
+            self.ax.set_xlabel(self._time_axis_label())
+
     def leggi_dsp(self, path):
         with open(path, 'r', encoding='latin-1') as f:
             lines = [line.strip() for line in f.readlines()]
@@ -4843,7 +5856,9 @@ class LabSpectrumManager:
         x_vals = np.linspace(wl_start, wl_end, n_punti)
         self.spectra[name] = {
             'df': pd.DataFrame({'x': x_vals, name: y_vals}).set_index('x'),
-            'info': {'Sample': name, 'Date': lines[16], 'Type': 'UV-Vis'}
+            'info': {'Sample': name, 'File': os.path.basename(path), 'Date': lines[16], 'Type': 'UV-Vis',
+                     'Start (nm)': lines[5], 'Stop (nm)': lines[6], 'Data Interval (nm)': lines[7],
+                     **self._genesys_header(lines)}
         }
 
     def leggi_dsw(self, path):
@@ -4891,7 +5906,9 @@ class LabSpectrumManager:
             if np.allclose(pairs[:, 0], start + sign * step * np.arange(n), atol=1e-3):
                 break
         x = pairs[:, 0].astype(float)
-        y = self._round_sig(pairs[:, 1].astype(float))
+        # all the digits of the stored float32, as the shortest decimal that gives it back (a plain cast to
+        # float64 would append digits that were never in the file)
+        y = np.array([float(str(v)) for v in pairs[:, 1]])
         order = np.argsort(x)
         x, y = x[order], y[order]
 
@@ -5144,6 +6161,11 @@ class LabSpectrumManager:
             head = f.read(4096)
         first_lines = head.splitlines()
 
+        # one pair of columns per spectrum: Cary exports and the files written by this program
+        if len(first_lines) > 1 and is_pair_header(first_lines[1]):
+            self._leggi_csv_cary(path)
+            return
+
         # Report Cary di soli parametri (nessun dato spettrale)
         if 'Scan Analysis Report' in head:
             messagebox.showinfo(
@@ -5159,12 +6181,14 @@ class LabSpectrumManager:
             self._leggi_csv_bmg(path)
             return
 
-        line1 = first_lines[1] if len(first_lines) > 1 else ''
-        if 'Wavelength' in line1 and ('Abs' in line1 or 'abs' in line1):
-            self._leggi_csv_cary(path)
-            return
         df = pd.read_csv(path, index_col=0)
-        tipo = 'FTIR' if df.index.max() > 2000 else 'UV-Vis'
+        # a time axis (kinetics exported by this program) must not be taken for wavelengths
+        time_axis = self._time_header(df.index.name)
+        if time_axis:
+            tipo = 'Kinetics'
+            df.index = pd.Index(np.round(df.index.to_numpy(dtype=float), 6), name=time_axis)
+        else:
+            tipo = 'FTIR' if df.index.max() > 2000 else 'UV-Vis'
         filename_base = os.path.splitext(os.path.basename(path))[0]
 
         # Se tutte le colonne hanno nomi che sono solo unità di misura,
@@ -5190,10 +6214,12 @@ class LabSpectrumManager:
             serie = serie.rename(columns={col: final_label})
             serie[final_label] = self._round_sig(serie[final_label].to_numpy())
 
-            self.spectra[final_label] = {
-                'df': serie,
-                'info': {'Sample': final_label, 'Date': 'N/A', 'Type': tipo}
-            }
+            info = {'Sample': final_label, 'Date': 'N/A', 'Type': tipo}
+            if time_axis:
+                info['X Axis'] = time_axis
+            self.spectra[final_label] = {'df': serie, 'info': info}
+
+    _time_header = staticmethod(time_header)
 
     def leggi_txt(self, path):
         """Text table of numbers: X in the first column and one spectrum per further column, separated by tabs,
@@ -5250,7 +6276,11 @@ class LabSpectrumManager:
         filename_base = os.path.splitext(os.path.basename(path))[0]
 
         h = ' '.join(names).lower()
-        if 'raman' in h:
+        time_axis = self._time_header(x_label)
+        if time_axis:
+            tipo, x_label = 'Kinetics', time_axis
+            x = np.round(x, 6)
+        elif 'raman' in h:
             tipo = 'Raman'
         elif any(w in h for w in ('fluoresc', 'emission', 'excitation')):
             tipo = 'Fluorescence'
@@ -5280,8 +6310,12 @@ class LabSpectrumManager:
             self.spectra[final_label] = {'df': serie, 'info': info}
 
     def _leggi_csv_cary(self, path):
-        with open(path, 'r', encoding='latin-1') as f:
-            lines = f.readlines()
+        """Table with one pair of columns per spectrum followed by the metadata blocks: Cary exports, and the
+        files written by Export CSV, which are loaded back as they were (no rounding, same info and fit)."""
+        with open(path, 'rb') as f:
+            raw = f.read()
+        text = raw.decode('utf-8-sig' if raw.startswith(b'\xef\xbb\xbf') else 'latin-1')
+        lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
 
         # Rileva il separatore dalla riga di intestazione
         sep = ';' if ';' in lines[1] else ','
@@ -5291,62 +6325,78 @@ class LabSpectrumManager:
         raw_names = [s.strip() for s in lines[0].split(sep * 2) if s.strip()]
         filename_base = os.path.splitext(os.path.basename(path))[0]
 
-        # Riga 1: intestazioni — conta quante coppie (Wavelength, Abs) ci sono
+        # Riga 1: intestazioni, una coppia (X, Y) per spettro
         headers = [s.strip() for s in lines[1].split(sep)]
-        n_spectra = sum(1 for h in headers if 'wavelength' in h.lower())
-        if n_spectra == 0:
-            n_spectra = 1
+        while headers and not headers[-1]:
+            headers.pop()
+        n_spectra = max(len(headers) // 2, 1)
 
         # Parsing riga per riga — accesso posizionale alle colonne, così spettri
         # di lunghezza diversa (celle vuote intermedie) non slittano di posto
         columns = [[] for _ in range(n_spectra * 2)]
-        for line in lines[2:]:
-            parts = [s.strip() for s in line.split(sep)]
+        end = 2
+        while end < len(lines) and lines[end].strip(sep + ' \t'):     # the data stop at the first empty line
+            parts = [s.strip() for s in lines[end].split(sep)]
             for i in range(n_spectra):
                 xi, yi = i * 2, i * 2 + 1
                 if yi < len(parts) and parts[xi] and parts[yi]:
                     try:
-                        columns[xi].append(float(parts[xi]))
-                        columns[yi].append(float(parts[yi]))
+                        x_value, y_value = float(parts[xi]), float(parts[yi])
                     except ValueError:
-                        pass
+                        continue
+                    columns[xi].append(x_value)
+                    columns[yi].append(y_value)
+            end += 1
 
-        # Estrai metadati dal blocco in fondo al file
-        meta = {}
-        for line in lines[2:]:
-            stripped = line.strip()
-            for key, pattern in [('Date',       'Collection Time:'),
-                                  ('Instrument', 'Instrument '),
-                                  ('Start (nm)', 'Start (nm)'),
-                                  ('Stop (nm)',  'Stop (nm)'),
-                                  ('Interval',   'UV-Vis Data Interval'),
-                                  ('SBW (nm)',   'UV-Vis SBW')]:
-                if stripped.startswith(pattern) and key not in meta:
-                    val = stripped[len(pattern):].split(sep)[0].strip().lstrip(':').strip()
-                    if val:
-                        meta[key] = val
+        names = [raw_names[i] if i < len(raw_names) else
+                 (filename_base if n_spectra == 1 else f"{filename_base}_{i+1}") for i in range(n_spectra)]
+        blocks = split_metadata_blocks(lines[end:], names, sep)
 
+        loaded, renamed = [], {}
         for i in range(n_spectra):
             x = np.array(columns[i * 2])
-            y = self._round_sig(np.array(columns[i * 2 + 1]))
+            y = np.array(columns[i * 2 + 1])
             if len(x) == 0:
                 continue
+            block = blocks[i] or []
+            state_line = next((ln for ln in block if ln.startswith(CSV_STATE)), None)
+            state = json.loads(state_line[len(CSV_STATE):]) if state_line else None
+            record = block[:block.index(CSV_SECTION)] if CSV_SECTION in block else block
 
-            label = raw_names[i] if i < len(raw_names) and raw_names[i] \
-                    else (filename_base if n_spectra == 1 else f"{filename_base}_{i+1}")
+            label = state['name'] if state else names[i]
             final_label = label
             counter = 2
             while final_label in self.spectra:
                 final_label = f"{label}_{counter}"
                 counter += 1
+            renamed[label] = final_label
 
-            tipo = 'FTIR' if x.max() > 2000 else 'UV-Vis'
-            info = {'Sample': final_label, 'Date': meta.get('Date', 'N/A'), 'Type': tipo}
-            info.update({k: v for k, v in meta.items() if k != 'Date'})
-            self.spectra[final_label] = {
-                'df':   pd.DataFrame({final_label: y}, index=x),
-                'info': info,
-            }
+            time_axis = time_header(headers[i * 2]) if i * 2 < len(headers) else None
+            if state:
+                info = state['info']
+                if info.get('Sample') == label:
+                    info['Sample'] = final_label
+            else:
+                tipo = 'Kinetics' if time_axis else 'FTIR' if x.max() > 2000 else 'UV-Vis'
+                info = {'Sample': final_label, 'File': os.path.basename(path), 'Date': 'N/A', 'Type': tipo}
+                if time_axis:
+                    info['X Axis'] = time_axis
+                info.update(parse_cary_record(record))
+            if record:
+                info[CARY_RECORD] = record
+            index = pd.Index(np.round(x, 6) if time_axis else x, name=time_axis)
+            entry = {'df': pd.DataFrame({final_label: y}, index=index), 'info': info}
+            if state:
+                entry.update({k: state[k] for k in ('fit', 'residual_of') if k in state})
+            self.spectra[final_label] = entry
+            loaded.append(entry)
+
+        # a fit and its residuals keep pointing to each other when a name was already taken
+        for entry in loaded:
+            if 'fit' in entry:
+                entry['fit']['source'] = renamed.get(entry['fit']['source'], entry['fit']['source'])
+            if 'residual_of' in entry:
+                entry['residual_of'] = renamed.get(entry['residual_of'], entry['residual_of'])
 
     def _leggi_csv_bmg(self, path, sottrai_bianco=None):
         """Parser per l'export CSV di un lettore di micropiastre BMG (spettri di assorbanza).
@@ -5762,6 +6812,8 @@ class LabSpectrumManager:
             self.file_listbox.insert(tk.END, sname)
             if sname in self._hidden_spectra:
                 self.file_listbox.itemconfig(idx, fg='#aaaaaa')
+            elif 'fit' in self.spectra[sname]:
+                self.file_listbox.itemconfig(idx, fg='#b71c1c')     # a fitted function, not a measurement
 
         # Con un solo spettro caricato, selezionalo subito: evita di dover cliccare
         # sull'unica voce prima di usare i pulsanti che richiedono una selezione.
@@ -5781,7 +6833,11 @@ class LabSpectrumManager:
         types = {d['info']['Type'] for d in self.spectra.values()}
 
         # Tabella tabulata — etichetta asse X coerente col tipo di spettro
-        if 'FTIR' in types:
+        if types == {'Kinetics'}:
+            x_index_label = self._time_axis_label()
+        elif 'Kinetics' in types:
+            x_index_label = 'X'
+        elif 'FTIR' in types:
             x_index_label = 'Wavenumber (cm-1)'
         elif 'Raman' in types:
             x_index_label = 'Raman shift (cm-1)'
@@ -5794,7 +6850,8 @@ class LabSpectrumManager:
         visible_cols = [c for c in master_df.columns if c not in self._hidden_spectra]
         for col in visible_cols:
             valid = master_df[col].dropna()
-            ln, = self.ax.plot(valid.index, valid.values, label=col, lw=1.5)
+            ln, = self.ax.plot(valid.index, valid.values, label=col, lw=1.5,
+                               ls='--' if 'fit' in self.spectra[col] else '-')
             ln._lsm_main = True   # riconosce le tracce principali (non quelle dei pannelli operazione)
 
         if visible_cols:
@@ -5803,7 +6860,11 @@ class LabSpectrumManager:
         else:
             self.ax.set_xlim(master_df.index.min(), master_df.index.max())
 
-        if 'FTIR' in types:
+        if 'Kinetics' in types:
+            # cinetiche insieme a spettri: l'asse X non ha un'unica grandezza
+            self.ax.set_xlabel(self._time_axis_label() if types == {'Kinetics'} else "X")
+            self.ax.set_ylabel("Absorbance")
+        elif 'FTIR' in types:
             self.ax.set_xlabel("Wavenumber (cm⁻¹)")
             self.ax.set_ylabel(self._ftir_ylabel())
             self.ax.invert_xaxis()
@@ -5826,12 +6887,71 @@ class LabSpectrumManager:
             self.ax.set_ylim(saved_view[1])
         self.canvas.draw()
 
-        # Metadata panel — display generico di tutte le chiavi info
+        self._write_metadata()
+
+    def _write_metadata(self):
+        """Metadata panel: the function and parameters of the fit when the entry last clicked is a fitted curve,
+        else a generic list of the info keys of every spectrum."""
+        self.param_box.delete(1.0, tk.END)
+        name = self._clicked_fit()
+        if name is not None:
+            fit = self.spectra[name]['fit']
+            self.param_box.insert(tk.END, f"FITTED CURVE: {name}\nFitted on: {fit['source']}\n\n{fit['report']}\n\n"
+                                          "Curve Fit (or a double click on the name)\nresumes this fit.\n")
+            return
         for name, data in self.spectra.items():
             self.param_box.insert(tk.END, f"{'='*38}\n")
             for k, v in data['info'].items():
+                if k == CARY_RECORD:        # its content is already listed key by key
+                    continue
                 self.param_box.insert(tk.END, f"{k:<20}: {v}\n")
             self.param_box.insert(tk.END, "\n")
+
+    def _clicked_fit(self):
+        """Name of the selected fitted curve the user is pointing at: the entry last clicked if it is selected,
+        or the only selected entry; None if that is not a fit."""
+        selected = self.file_listbox.curselection()
+        if not selected:
+            return None
+        active = self.file_listbox.index(tk.ACTIVE)
+        if active not in selected:
+            if len(selected) != 1:
+                return None
+            active = selected[0]
+        name = self.file_listbox.get(active)
+        return name if 'fit' in self.spectra.get(name, {}) else None
+
+    def _on_list_select(self):
+        self._evidenzia_selezionati()
+        self._write_metadata()
+
+    def _on_list_double_click(self, event):
+        index = self.file_listbox.nearest(event.y)
+        if not 0 <= index < self.file_listbox.size():
+            return None
+        name = self.file_listbox.get(index)
+        if 'fit' not in self.spectra.get(name, {}) or self._pannello_attivo():
+            return None
+        self.open_curve_fit(name)
+        return 'break'
+
+    def _select_only(self, name):
+        index = list(self.spectra).index(name)
+        self.file_listbox.selection_clear(0, tk.END)
+        self.file_listbox.selection_set(index)
+        self.file_listbox.activate(index)
+        self.file_listbox.see(index)
+        self._on_list_select()
+
+    def _pick_fit_curve(self, event):
+        """A click on a fitted curve in the graph selects it, which shows its function and parameters."""
+        if event.button != 1 or event.inaxes != self.ax or self.toolbar.mode or self._pannello_attivo():
+            return
+        for line in self.ax.lines:
+            name = line.get_label()
+            if getattr(line, '_lsm_main', False) and 'fit' in self.spectra.get(name, {}) and line.contains(event)[0]:
+                self._select_only(name)
+                return
 
     def _evidenzia_selezionati(self):
         """Ispessisce nel grafico le tracce selezionate in lista (senza ridisegnare tutto)."""
@@ -5891,6 +7011,70 @@ class LabSpectrumManager:
                 'Source':      ', '.join(names),
             }
         }
+        self._dirty = True
+        self.aggiorna_vista()
+
+    def append_kinetics(self):
+        """Join the selected kinetic runs (a run stopped and started again) into a new one. The runs are ordered
+        and placed by their start dates, so the dead time between them stays in the time axis; without usable dates
+        (or if they would make the runs overlap) a run starts one interval after the previous one ends, in list
+        order. The values are not shifted and the sources are kept."""
+        if self._refuse_if_panel_open("Append"):
+            return
+        names = [self.file_listbox.get(i) for i in self.file_listbox.curselection()]
+        if len(names) < 2:
+            messagebox.showwarning("Append", "Selezionare almeno 2 cinetiche.")
+            return
+        infos = [self.spectra[n]['info'] for n in names]
+        if any(i['Type'] != 'Kinetics' for i in infos):
+            messagebox.showwarning("Append", "Si possono accodare soltanto cinetiche.")
+            return
+        for key, what in (('Wavelength', "lunghezze d'onda"), ('X Axis', "unità di tempo"), ('Y Axis', "ordinate")):
+            if len({i.get(key) for i in infos}) > 1:
+                messagebox.showwarning("Append", f"Le cinetiche selezionate hanno {what} diverse.")
+                return
+
+        def started(name):
+            try:
+                return datetime.datetime.strptime(self.spectra[name]['info'].get('Date', ''), '%d/%m/%Y %H:%M:%S')
+            except ValueError:
+                return None
+
+        unit = infos[0].get('X Axis', 'Time (min)').partition('(')[2].rstrip(')')
+        seconds = {'min': 60.0, 'sec': 1.0, 's': 1.0, 'h': 3600.0}.get(unit)
+        dates = {n: started(n) for n in names}
+        use_dates = seconds is not None and all(dates.values())
+        if use_dates:
+            names.sort(key=dates.get)
+
+        parts, junctions, end = [], [], None
+        for name in names:
+            series = self.spectra[name]['df'][name].dropna()
+            x = series.index.to_numpy(dtype=float)
+            if end is not None:
+                shift, how = None, 'start dates'
+                if use_dates:
+                    shift = (dates[name] - dates[names[0]]).total_seconds() / seconds
+                if shift is None or x[0] + shift <= end:
+                    step = float(np.median(np.diff(x))) if len(x) > 1 else 0.0
+                    shift, how = end + step - x[0], 'placed right after the previous run'
+                x = x + shift
+                junctions.append(f"{name} from {x[0]:.4g} {unit}, gap {x[0] - end:.3g} {unit} ({how})")
+            parts.append((x, series.to_numpy(dtype=float)))
+            end = x[-1]
+
+        label = f"{names[0]}_app"
+        final, counter = label, 2
+        while final in self.spectra:
+            final = f"{label}_{counter}"
+            counter += 1
+        first = self.spectra[names[0]]['info']
+        info = {k: first[k] for k in ('Date', 'Type', 'X Axis', 'Y Axis', 'Wavelength', 'Interval') if k in first}
+        info.update({'Sample': final, 'Operation': 'Append', 'Source': ', '.join(names),
+                     'Junctions': '; '.join(junctions)})
+        index = pd.Index(np.round(np.concatenate([p[0] for p in parts]), 6), name=first.get('X Axis', 'Time (min)'))
+        self.spectra[final] = {'df': pd.DataFrame({final: np.concatenate([p[1] for p in parts])}, index=index),
+                               'info': info}
         self._dirty = True
         self.aggiorna_vista()
 
@@ -5984,6 +7168,11 @@ class LabSpectrumManager:
             else:
                 rinominato[name] = d
         self.spectra = rinominato
+        for d in self.spectra.values():
+            if d.get('fit', {}).get('source') == old:
+                d['fit']['source'] = new
+            if d.get('residual_of') == old:
+                d['residual_of'] = new
         if old in self._hidden_spectra:
             self._hidden_spectra.discard(old)
             self._hidden_spectra.add(new)
@@ -6053,6 +7242,9 @@ class LabSpectrumManager:
             return 'Raman shift', 'cm-1', 'Intensity', 'A.U.'
         if tipo == 'Fluorescence':
             return 'Wavelength', 'nm', 'Intensity', 'A.U.'
+        if tipo == 'Kinetics':
+            unit = info.get('X Axis', 'Time (min)').partition('(')[2].rstrip(')')
+            return 'Time', unit, info.get('Y Axis', 'Absorbance'), ''
         return 'Wavelength', 'nm', 'Absorbance', ''
 
     def _copia_origin(self, names):
@@ -6130,6 +7322,10 @@ class LabSpectrumManager:
             return "Shift / Scale"
         if self._lb_name is not None:
             return "Linear Baseline"
+        if self._ds_name is not None:
+            return "Despike"
+        if self._ft_name is not None:
+            return "Curve Fit"
         return None
 
     def remove_selected(self):
@@ -6173,10 +7369,14 @@ class LabSpectrumManager:
 
     def esporta_csv(self):
         if not self.spectra: return
-        path = filedialog.asksaveasfilename(defaultextension=".csv", initialdir=self.current_dir)
+        path = filedialog.asksaveasfilename(defaultextension=".csv", initialdir=self.current_dir,
+                                            filetypes=[("CSV with metadata", "*.csv"), ("All Files", "*.*")])
         if path:
-            dfs = [s['df'] for s in self.spectra.values()]
-            pd.concat(dfs, axis=1).round(4).to_csv(path)
+            try:
+                write_spectra_csv(path, self.spectra)
+            except OSError as err:
+                messagebox.showerror("Error", f"Impossibile scrivere il file:\n{err}")
+                return
             self._dirty = False
 
     def salva_sessione(self):
@@ -6225,7 +7425,7 @@ class LabSpectrumManager:
         self._dirty = False
         messagebox.showinfo("Save Session", f"Sessione salvata:\n{path}")
 
-    def apri_sessione(self):
+    def apri_sessione(self, path=None):
         """Carica una sessione salvata con Save Session, sostituendo tutto quanto
         attualmente caricato (spettri e stato mostra/nascondi)."""
         pannello = self._pannello_attivo()
@@ -6237,7 +7437,7 @@ class LabSpectrumManager:
                 "You have unsaved calculated results (not exported or saved as a session). "
                 "Discard and open session anyway?"):
             return
-        path = filedialog.askopenfilename(
+        path = path or filedialog.askopenfilename(
             initialdir=self.current_dir,
             filetypes=[("Lab Spectrum Manager Session", "*.lsmsession"), ("All Files", "*.*")])
         if not path:

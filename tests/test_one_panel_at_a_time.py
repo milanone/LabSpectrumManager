@@ -27,6 +27,8 @@ TOOLS = [
     ("apri_derivata", "_dv_annulla", 1),
     ("apri_shift_scale", "_ss_annulla", 1),
     ("open_linear_baseline", "_lb_cancel", 1),
+    ("open_despike", "_ds_cancel", 1),
+    ("open_curve_fit", "_ft_cancel", 1),
 ]
 
 

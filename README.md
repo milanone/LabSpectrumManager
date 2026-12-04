@@ -14,15 +14,27 @@ averaging, smoothing (boxcar or Savitzky-Golay) and multi-peak deconvolution
 |---|---|---|
 | `.dsp` | UV-Vis (binary) | native parser |
 | `.dsw` | UV-Vis (Varian/Agilent Cary WinUV) | native parser; verified on one Cary 500 absorbance scan, only the first trace is read |
+| `.dti` | kinetics (Thermo GENESYS 180, VISIONlite Rate) | native text parser, absorbance against time at one wavelength; verified on two files at 734 nm. No time is stored per point: the axis is the nominal one, even if the instrument log reports that the interval was not kept. Other ordinates and other `.dti` modes have never been seen. **Append Kinetics** joins runs (e.g. one stopped by mistake and restarted), keeping the pause between their start dates. **Despike** (spike detection or removal of a whole interval) and **Curve Fit** (linear, polynomial, exponential, double and stretched exponential, second order, power law, Gaussian, Lorentzian, sigmoid) work on any trace, on the interval chosen with two vertical cursors; non-linear fits need `scipy` |
 | `.sp` | FTIR PerkinElmer (binary) | native parser (no external tool required) |
 | `.spc` | Fluorescence (Shimadzu RF-5301) or UV-Vis (Shimadzu UV-1900 / UVProbe) | native parsers; the container type is detected from the file signature. UV-1900 verified on one absorbance file |
 | `.vspd` | UV-Vis (Shimadzu UV-1900, LabSolutions UV-Vis) | native parser (same OLE2 container and X/Y streams as the UV-1900 `.spc`). Verified on one absorbance scan (200-600 nm, 1 nm step); the measuring mode is assumed to be absorbance, other modes are untested. If a file does not load, send the first bytes of it |
 | `.csv` | UV-Vis or FTIR | type auto-detected from the X-axis values |
+| `.csv` | UV-Vis or kinetics (Cary WinUV export, and **Export CSV** of this program) | one X,Y pair of columns per spectrum, then the metadata — see [CSV with metadata](#csv-with-metadata). Verified on one Cary 500 export with two absorbance scans; a Cary kinetics export has never been seen |
 | `.txt` | any (type from the header of X) | text table: X in the first column, one spectrum per further column; tabs, semicolons, commas or spaces; optional header line and comment lines. Covers the PhotochemCAD spectra (`Wavelength (nm)`, tab, name; values normalised to 1, loaded as they are). Verified on one PhotochemCAD file (beta-carotene in acetone, 325-700 nm, 751 points) |
 | `.csv` | UV-Vis (BMG plate reader) | absorbance spectra per well; detected from the header — see [BMG plate-reader CSV](#bmg-plate-reader-csv) |
 
 Support for other instrument/vendor-specific formats can be added on request — open an issue with
 a sample file.
+
+## CSV with metadata
+
+`File → Export CSV` writes the layout of the Cary exports: a row with the names (`a,,b,,`), a row with the axes,
+one pair of columns (X, Y) for each spectrum, an empty line and one block of metadata for each spectrum
+(acquisition parameters, operations, function and parameters of a fit). The file is UTF-8. Opening it restores
+spectra, metadata and fits. The metadata of a Cary export are listed in the metadata panel and its acquisition
+block is written again line by line. Values of Cary files (`.csv` and `.dsw`) keep all their digits.
+From the Genesys `.dsp` and `.dti` files the user, dates, method, instrument, serial number, accessory, software
+version and run log are read: check them before sharing an exported file.
 
 ## BMG plate-reader CSV
 

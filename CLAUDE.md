@@ -60,18 +60,23 @@ Loaded spectra are stored in `self.spectra` (dict):
 
 | Extension | Type | Method |
 |-----------|------|--------|
-| `.dsp` | UV-Vis binary | `leggi_dsp()` — parses binary: wavelength range + point count + Y values |
+| `.dsp` | UV-Vis (GENESYS text file) | `leggi_dsp()` — wavelength range + point count + Y values; `_genesys_header()` (shared with `.dti`) reads user, start and save date, method, instrument, serial number, accessory, software version and run log at fixed lines, only the fields whose meaning is evident |
 | `.dsw` | UV-Vis (Varian Cary WinUV) | `leggi_dsw()` — MFC-serialized `TContinuumStore`; data = consecutive float32 (X, Y) pairs located by searching the Start wavelength and validated against the Data Interval; point count from the 'Parameter List' text. Verified on one Cary 500 absorbance scan (Y matches the stored peak labels); first trace only |
+| `.dti` | Kinetics (Thermo GENESYS 180, VISIONlite Rate 5.4) | `leggi_dti()` — cp1252 text, one value per line: `sinacsa`, `Time`, then (0-based lines) 4 time unit, 5/6 start/end, 7 interval, 8 point count, 9 ordinate, 12 wavelength, 15 start date, 19 run log (`\|`-separated), data after `#DATA`. No per-point times: X = linspace(start, end, n). Type `Kinetics`: time X label (`_time_xlabel()` must follow the by-type axis labels in every operation panel), Origin headers Time/Absorbance. Scattering correction and simulator are not meaningful on it and are not blocked. Verified on two files (1356 and 5157 points, 734 nm, 1 s interval; durations agree with the start/end dates within 11 s), not against a VISIONlite export. Times come from `_time_grid()` (start + i*interval, 6 decimals) so that runs share rows in the data table. `leggi_csv()` / `leggi_txt()` read an X header `Time (min\|sec\|s\|h)` as Kinetics (`time_header()`), so an exported CSV comes back as kinetics; `tests/test_dti_reader.py` |
 | `.sp` | FTIR PerkinElmer | `leggi_sp()` — native binary parser (magic `PEPE`, `DSet2DC1DI` blocks), no external tool |
 | `.spc` | Fluorescence (Shimadzu RF-5301) or UV-Vis (Shimadzu UV-1900/UVProbe) | `leggi_spc()` — flat binary for RF-5301; if the file starts with the OLE2 signature `D0CF11E0`, dispatches to `leggi_spc_uvprobe()` (uses the native mini OLE reader `_ole_streams()`; X/Y are float64 streams, X stored descending and re-sorted). UV-1900 verified on one absorbance file only |
 | `.vspd` | UV-Vis (Shimadzu UV-1900, LabSolutions UV-Vis 1.12) | `leggi_vspd()` — checks the OLE2 signature and calls `leggi_spc_uvprobe()`: same `DataSpectrumStorage/Data/{X,Y} Data.1` float64 streams (401 points, X descending, re-sorted). Differences from the UVProbe `.SPC`: no `PageTexts` (acquisition parameters sit in the binary `MeasurementParametersStream`, not decoded, so Scan Speed/Slit are not shown); the instrument name comes from `InstrumentNameStream`; the date is the OLE double in `DataSetHeaderInfo` at offset `1 + len + 4` (after the `RawData`/`Manipulated` string). Measuring mode assumed absorbance (values 0-2 fit). Verified on one file against values read with olefile, not against a LabSolutions export; tests in `tests/test_vspd_reader.py` (synthetic files via a minimal OLE2 writer; the real-file test skips if the sample is missing) |
-| `.csv` | UV-Vis or FTIR | `leggi_csv()` — auto-detects type by threshold: max value > 2000 → FTIR wavenumbers |
+| `.csv` | UV-Vis or FTIR | `leggi_csv()` — plain table; auto-detects type by threshold: max value > 2000 → FTIR wavenumbers |
+| `.csv` | pairs of columns + metadata | `is_pair_header()` on line 1 sends the file to `_leggi_csv_cary()` (checked before the Cary report and BMG tests). Data stop at the first empty line; `split_metadata_blocks()` finds each block by the name written twice (`name,` / `name`); `parse_cary_record()` turns it into info keys (Cary names kept) and the raw lines stay in `info['Cary Record']` (hidden in the metadata panel, written back verbatim). Files of Export CSV add a `Lab Spectrum Manager :` section and an `LSM state:` JSON line (name, info, `fit`, `residual_of`): loaded without parsing. No rounding on read for pair files, nor for `.dsw` (shortest decimal of each float32); the other readers still use `_round_sig()`. UTF-8 with BOM, else latin-1. Verified on one Cary 500 export (two scans); Cary kinetics never seen. `tests/test_csv_metadata.py` |
 | `.txt` | any | `leggi_txt()` — text table (X + one spectrum per column). Separator: tab, else `;` (decimal comma), else `,` if it splits a line into numbers, else white space. The last non-numeric line before the data is the header (cell 0 describes X, the others name the spectra; a missing or units-only name — `_UNIT_RE`, which includes single letters a/t/r — takes the file name, numbered for several columns; clashes get `_2`). Type from the header of X (raman, fluoresc/emission/excitation, wavenumber/cm-1 -> FTIR, wavelength/nm -> UV-Vis), else max X > 2000 -> FTIR. UTF-8 with latin-1 fallback; rows of another width are skipped; no numbers -> error message. Verified on one PhotochemCAD file (beta-carotene in acetone, normalised to 1; the sample is outside the repository and its test skips if missing); tests in `tests/test_txt_reader.py` |
 | `.csv` | UV-Vis (BMG plate reader) | `leggi_csv()` dispatches to `_leggi_csv_bmg()` when `Test run no.` is in the first 4096 chars — one spectrum per well, optional mean-blank subtraction (asks via `askyesno` unless `sottrai_bianco` is passed); format and limits documented in README "BMG plate-reader CSV"; tests in `tests/test_bmg_reader.py` |
 
 ### Key Methods
 
-- `processa_file()` — dispatches to the correct parser based on file extension
+- `processa_file()` — dispatches to the correct parser based on file extension; an existing file of another extension is
+  reported (only existing ones: `__init__` passes `sys.argv`, which under unittest holds test names, and a dialog there
+  hangs the run). `_open_files()` serves drop, Open Files and the command line: a `.lsmsession` goes to
+  `apri_sessione(path)` first, spectra are then added to it (`tests/test_open_session.py`)
 - `_popola_tabella_dati()` — rebuilds the Data Table `ttk.Treeview` columns (X + one per
   spectrum) and rows from the merged, rounded DataFrame; called by `aggiorna_vista()`. NaN
   (non-overlapping X ranges between spectra of different resolution/span) renders as an empty
@@ -135,7 +140,8 @@ Loaded spectra are stored in `self.spectra` (dict):
 - `_evidenzia_selezionati()` — on `<<ListboxSelect>>` (and at the end of `aggiorna_vista()`, since `selection_set()` fires no event) thickens the plot lines of the selected spectra (lw 2.6 vs 1.5) without redrawing everything. Only lines tagged `_lsm_main` by `aggiorna_vista()` are touched, so traces drawn by operation panels keep their own widths; legend handles keep the default width until the next redraw
 - `on_mouse_move()` / `on_mouse_leave()` — interactive crosshair cursor tracking on plot
 - `carica_da_dialog()` / `handle_drop()` — file import entry points (dialog and DnD)
-- `esporta_csv()` — exports merged spectra to CSV
+- `esporta_csv()` — `write_spectra_csv()`: every entry with all its metadata, own X per spectrum, full precision, Cary
+  layout, comma separated, UTF-8 with BOM (not the `;` latin-1 of other lab apps: it follows the Cary export)
 - `salva_figura_pickle()` / `apri_editor_figura()` — save the current figure as a live
   `Figure` pickle / open it in PlotStyleKit's `PlotEditor` (see Dependencies above) through `psk.save_pickle_dialog()` /
   `psk.edit_dialog()`; both work on an in-memory pickle round-trip copy, restyled to the Origin `single` preset (`unpin=False`:
@@ -159,7 +165,7 @@ Loaded spectra are stored in `self.spectra` (dict):
   `parse_help()` and the class `HelpWindow`; `open_help()` keeps one window. The text is embedded because the update
   downloads only the `.pyw`. It is a user manual (impersonal, no development notes) and describes the behaviour of the
   code: **change it together with any change of behaviour** (and the README). Known behaviours it warns about:
-  the binary readers overwrite a spectrum with the same file name; `esporta_csv()` rounds to 4 decimals. `HELP_TOOL_SECTIONS` are indented in the contents. `tests/test_help.py`
+  the binary readers overwrite a spectrum with the same file name; `HELP_TOOL_SECTIONS` are indented in the contents. `tests/test_help.py`
   The simulator has four sections of its own (`simulator`, `simfields`, `simmodel`, `simresults`); their numbers come
   from the code and `report/size_from_turbidity_report.md`.
   Fixed in 1.1.1: `solid_sphere_amplitude()` passed shell = median radius, which hollowed the spheres larger than the
@@ -167,6 +173,27 @@ Loaded spectra are stored in `self.spectra` (dict):
   1.00 / 1.08 / 1.27, as still quoted in the older notes above)
 - Releases: `__version__` and the tag `vX.Y.Z` together, then `gh release create`. 1.1.0 (2026-12-01): Linear
   Baseline, one panel at a time, Scaled Subtraction fix, program guide. 1.1.1: full simulator guide, numbered `_corr`, solid-sphere fix. 1.1.2: buttons "Normalize" and "Smoothing" ("Selected" only on commands that act without a panel), new screenshot. 1.1.3: `.txt` text tables (`leggi_txt`)
+- `append_kinetics()` ("Append Kinetics", no panel) — joins selected `Kinetics` entries into `<first>_app`: ordered and
+  shifted by the start dates in `info['Date']` (`dd/mm/yyyy HH:MM:SS`), so the pause stays in the time axis; fallback
+  (no dates or overlap): one median step after the previous end, list order. No Y shift; refuses different wavelength,
+  time unit or ordinate; `info['Junctions']` records start, gap and method. `tests/test_dti_reader.py`
+- Despike and Curve Fit (English code): module-level `despike()` (Hampel filter with a global noise floor from the
+  point-to-point differences, or `whole_range`; interpolate or remove), `FIT_MODELS` / `fit_model()` (variable
+  projection: grid on a 600-point sample for the non-linear parameters, then `scipy.optimize.least_squares`; amplitudes by
+  linear LS; standard errors from the full Jacobian; `x0=True` models count t from the start of the range),
+  `fit_report()`, and `RangeCursors` (From/To boxes + two draggable lines; they work with zoom/pan active: a press on a line
+  cancels the interaction the toolbar has just started, through the private `_zoom_info` / `_pan_info` / `_id_drag` of
+  matplotlib 3.11; reusable by new panels). These two panels keep a zoomed view on open, Apply and Cancel
+  (`_view_snapshot()` / `_view_restore()`, Home stays the full view). The older panels (Trim etc.) do neither. In
+  synthetic tests a motion event must carry `buttons`, or matplotlib cancels the zoom drag. Panels `open_despike()` (`_ds_*`) and `open_curve_fit()` (`_ft_*`). A new model is one
+  entry in `FIT_MODELS` plus its search space in `_fit_search_space()`, a test and a row in the guide.
+  `tests/test_despike_fit.py`. Tried on the joined GENESYS runs, not with a physical mouse
+- Fitted curves are not measurements: the entry has `'fit': {source, model, lo, hi, report}` beside `df`/`info` (saved
+  in sessions; derived traces copy only `info`, so they are ordinary traces), residuals have `'residual_of'`. Dashed
+  line, red name, `_write_metadata()` shows only the report when the clicked entry (`_clicked_fit()`) is a fit,
+  `_pick_fit_curve()` selects it from the graph, double click / `open_curve_fit()` on it resumes (Apply rewrites via
+  `_store_derived(replace=)`, "Apply as a new fit" adds). `_rinomina_spettro()` updates both links. Despike refuses a
+  fit; the older tools do not
 - `_refuse_if_panel_open(title)` — first statement of every panel opener (`apri_*`, `open_linear_baseline`): only one
   operation panel can be open, also the same tool cannot be reopened over itself. It refuses instead of closing the open
   panel, so unapplied work is not lost. A new tool needs this call, an entry in `_pannello_attivo()` and in
