@@ -19,7 +19,7 @@ except ImportError:
     HAS_DND = False
 
 # ---- Version and update check (Help > Check for updates...) -----------------------------------------------------------
-__version__ = "1.1.3"
+__version__ = "1.2.0"
 GITHUB_REPO = "milanone/LabSpectrumManager"
 PROGRAM_FILE = "LabSpectrumManager.pyw"
 

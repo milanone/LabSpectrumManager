@@ -172,7 +172,7 @@ Loaded spectra are stored in `self.spectra` (dict):
   median (-4 % at sigma 0.2, -13 % at 0.3); it passes infinity now. Latex k became 0.99 / 1.08 / 1.26 (L3/L2/L1, were
   1.00 / 1.08 / 1.27, as still quoted in the older notes above)
 - Releases: `__version__` and the tag `vX.Y.Z` together, then `gh release create`. 1.1.0 (2026-12-01): Linear
-  Baseline, one panel at a time, Scaled Subtraction fix, program guide. 1.1.1: full simulator guide, numbered `_corr`, solid-sphere fix. 1.1.2: buttons "Normalize" and "Smoothing" ("Selected" only on commands that act without a panel), new screenshot. 1.1.3: `.txt` text tables (`leggi_txt`)
+  Baseline, one panel at a time, Scaled Subtraction fix, program guide. 1.1.1: full simulator guide, numbered `_corr`, solid-sphere fix. 1.1.2: buttons "Normalize" and "Smoothing" ("Selected" only on commands that act without a panel), new screenshot. 1.1.3: `.txt` text tables (`leggi_txt`). 1.2.0 (2026-12-05): GENESYS `.dti` kinetics, Append Kinetics, Despike, Curve Fit, CSV with metadata (Cary layout)
 - `append_kinetics()` ("Append Kinetics", no panel) — joins selected `Kinetics` entries into `<first>_app`: ordered and
   shifted by the start dates in `info['Date']` (`dd/mm/yyyy HH:MM:SS`), so the pause stays in the time axis; fallback
   (no dates or overlap): one median step after the previous end, list order. No Y shift; refuses different wavelength,
